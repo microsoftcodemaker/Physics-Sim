@@ -14,7 +14,8 @@ motors are applied as external forces each step.
 
 Formulas (see :mod:`physics_sim.expressions`) are worked out at the start of every
 step, in this order: pin angles, formula variables (each after the ones it needs),
-then loads, motors and attachment lengths that use them.
+rules (whose actions take effect in the same step), then loads, motors and attachment
+lengths that use them.
 """
 
 from __future__ import annotations
@@ -36,7 +37,15 @@ from physics_sim.expressions import (
     order_formulas,
 )
 from physics_sim.profiles import TableError, check_table, table_value
-from physics_sim.scene import Attachment, Body, Load, Scene, matrix_to_euler_xyz, matrix_to_quat
+from physics_sim.scene import (
+    ACTION_LABELS,
+    Attachment,
+    Body,
+    Load,
+    Scene,
+    matrix_to_euler_xyz,
+    matrix_to_quat,
+)
 
 GROUND_DEPTH = 0.2  # m, thickness of the ground slab below z = 0
 PIN_HALF_SPAN = 0.05  # m between the hinge's anchor and each of its two connect points
@@ -132,6 +141,8 @@ class ScenePreview:
                 ev.add_item(it.name, kind, lambda q: 0.0)
         for a in scene.attachments:
             ev.add_item(a.name, a.kind, lambda q: 0.0)
+        for r in scene.rules:
+            ev.add_item(r.name, "rule", lambda q: -1.0 if q == "last" else 0.0)
         for v in scene.variables:
             ev.add_variable(v.name, v.value, formula=v.kind == "formula")
         formulas = {v.name: v.formula for v in scene.variables if v.kind == "formula"}
@@ -325,6 +336,7 @@ class Readout:
     angle: float = 0.0  # pin: turn since the start, degrees
     stalled: bool = False  # pin motor held at its torque limit
     target: float | None = None  # pin motor's target (rad/s or °) or a length's target
+    broken: bool = False  # broken by a rule: it no longer holds anything
 
 
 class Simulation:
@@ -359,6 +371,11 @@ class Simulation:
         self._drag_values: dict[str, tuple[float, float, float]] = {}  # |F|, Cd, A
         self._readouts: dict[str, Readout] = {}
         self._readouts_at = -1.0
+        self._load_on = {ld.id: ld.enabled for ld in self.scene.loads}
+        self._motor_on = {a.id: a.motor_on for a in self.scene.attachments}
+        self.broken: set[str] = set()  # attachment ids
+        self.events: list[tuple[float, str, str]] = []  # (t, rule name, what it did)
+        self.pause_requested = False
 
         mujoco.mj_forward(self.model, self.data)
         # where each pin starts: body1's orientation relative to body2, and the axis in
@@ -394,7 +411,9 @@ class Simulation:
         for a in sc.attachments:
             ev.add_item(a.name, a.kind, lambda q, aid=a.id: self._attachment_reading(aid, q))
         for ld in sc.loads:
-            ev.add_item(ld.name, "load", lambda q, lid=ld.id: self._load_values.get(lid, 0.0))
+            ev.add_item(ld.name, "load", lambda q, lid=ld.id: self._load_reading(lid, q))
+        for r in sc.rules:
+            ev.add_item(r.name, "rule", lambda q, rid=r.id: self._rule_state[rid][q])
         for v in sc.variables:
             ev.add_variable(v.name, v.value, formula=v.kind == "formula")
         formulas = {v.name: v.formula for v in sc.variables if v.kind == "formula"}
@@ -416,6 +435,111 @@ class Simulation:
                     self._driven[a.id, name] = ev.compile(value, f"{a.name} {name.replace('_', ' ')}")
                 else:
                     setattr(a, name, float(value))
+        self._compile_rules()
+
+    # ---- rules
+
+    def _compile_rules(self) -> None:
+        sc, ev = self.scene, self.ev
+        self._rule_state = {r.id: {"count": 0.0, "last": -1.0, "prev": False} for r in sc.rules}
+        simulated = {c.attachment.id for c in self._constraints}
+        self._rules = []
+        for r in sc.rules:
+            if not r.enabled:
+                continue
+            cond = ev.compile(r.condition, f"{r.name} condition")
+            actions = []
+            for act in r.actions:
+                item = sc.item(act.target) if act.kind != "pause" else None
+                label = f"{r.name}: {ACTION_LABELS.get(act.kind, act.kind)}"
+                code = None
+                if act.kind == "pause":
+                    pass
+                elif item is None:
+                    raise SceneError(f"{label} has nothing chosen to act on")
+                elif act.kind == "set":
+                    if getattr(item, "kind", "") != "parameter":
+                        raise SceneError(f"{label}: {item.name} is not a parameter")
+                    code = ev.compile(act.value, f"{r.name} set {item.name}")
+                elif act.kind in ("on", "off"):
+                    ok = isinstance(item, Load) or (isinstance(item, Attachment)
+                                                    and item.kind == "pin" and item.motor != "none")
+                    if not ok:
+                        raise SceneError(f"{label}: {item.name} is not a load or a motor")
+                elif act.kind == "break":
+                    if not isinstance(item, Attachment):
+                        raise SceneError(f"{label}: {item.name} is not an attachment")
+                    if item.id not in simulated:
+                        continue  # both ends fixed: nothing to break
+                elif act.kind == "fire":
+                    if not (isinstance(item, Load) and item.kind == "impulse"):
+                        raise SceneError(f"{label}: {item.name} is not an impulse")
+                else:
+                    raise SceneError(f"{label}: unknown action")
+                actions.append((act, item, code))
+            self._rules.append((r, cond, actions))
+
+    def _check_rules(self) -> None:
+        """Fire every rule whose condition has just become true."""
+        fired_set = False
+        for r, cond, actions in self._rules:
+            state = self._rule_state[r.id]
+            now = bool(self.ev.eval(cond))
+            rising = now and not state["prev"]
+            state["prev"] = now
+            if not rising or (state["count"] and not r.repeat):
+                continue
+            state["count"] += 1
+            state["last"] = self.time
+            done = []
+            for act, item, code in actions:
+                done.append(self._do(act, item, code))
+                fired_set |= act.kind == "set"
+            self.events.append((self.time, r.name, "; ".join(done) or "nothing to do"))
+        if fired_set:  # formulas that use a parameter a rule just set
+            for name, code in self._var_order:
+                self.ev.ns[name] = self.ev.eval(code)
+
+    def _do(self, act, item, code) -> str:
+        if act.kind == "set":
+            value = self.ev.eval(code)
+            self.set_parameter(item.name, value)
+            return f"{item.name} = {value:.4g}"
+        if act.kind in ("on", "off"):
+            on = act.kind == "on"
+            if isinstance(item, Load):
+                self._load_on[item.id] = on
+                return f"{item.name} {'on' if on else 'off'}"
+            self._motor_on[item.id] = on
+            return f"{item.name} motor {'on' if on else 'off'}"
+        if act.kind == "break":
+            self.break_attachment(item.id)
+            return f"broke {item.name}"
+        if act.kind == "fire":
+            self._pending_impulses.add(item.id)
+            return f"fired {item.name}"
+        self.pause_requested = True
+        return "paused"
+
+    def break_attachment(self, attachment_id: str) -> None:
+        """Make an attachment stop holding anything, from now on."""
+        c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
+        if c is None or attachment_id in self.broken:
+            return
+        self.broken.add(attachment_id)
+        m, d = self.model, self.data
+        for eq in c.eq_ids:  # pin, weld, rod
+            d.eq_active[eq] = 0
+        if c.tendon_id >= 0:  # spring, rope (and the rod's tendon)
+            m.tendon_stiffness[c.tendon_id] = 0.0
+            m.tendon_damping[c.tendon_id] = 0.0
+            m.tendon_limited[c.tendon_id] = 0
+        self._motor_on[attachment_id] = False
+
+    def _load_reading(self, load_id: str, q: str) -> float:
+        if q == "on":
+            return float(self._load_on[load_id])
+        return self._load_values.get(load_id, 0.0)
 
     def _value(self, a: Attachment, name: str) -> float:
         code = self._driven.get((a.id, name))
@@ -452,6 +576,10 @@ class Simulation:
         return float(vel["xyz".index(q[1])])  # wx, wy, wz
 
     def _attachment_reading(self, attachment_id: str, q: str) -> float:
+        if q == "broken":
+            return float(attachment_id in self.broken)
+        if q == "motor_on":
+            return float(self._motor_on.get(attachment_id, False))
         c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
         if c is None:
             return 0.0  # not simulated (both ends fixed)
@@ -509,7 +637,7 @@ class Simulation:
         for c in self._constraints:
             a = c.attachment
             field_name = "rest_length" if a.kind == "spring" else "length"
-            if (a.id, field_name) not in self._driven:
+            if (a.id, field_name) not in self._driven or a.id in self.broken:
                 continue
             length = max(self._value(a, field_name), 1e-6)
             c.length = length
@@ -554,6 +682,8 @@ class Simulation:
             for _ in range(n):
                 self._apply_forces()
                 mujoco.mj_step(self.model, self.data)
+                if self.pause_requested:  # a rule asked to pause: stop at this step
+                    break
             # Recompute velocities and constraint forces for the state we have now,
             # so readouts and samples belong to the current time.
             self._apply_forces(peek=True)
@@ -577,10 +707,17 @@ class Simulation:
         d.xfrc_applied[:] = 0
         dt = self.model.opt.timestep
         self._update_formulas()
+        if not peek:
+            self._check_rules()
         self._set_lengths()
 
         for ld, signal in self._loads:
             pos, rot = self.body_pose(ld.body)
+            if not self._load_on[ld.id]:
+                self._pending_impulses.discard(ld.id)
+                self._load_values[ld.id] = 0.0
+                self._load_vectors[ld.id] = np.zeros(3)
+                continue
             if ld.kind == "impulse":
                 if peek:
                     self._load_values[ld.id] = 0.0
@@ -624,6 +761,10 @@ class Simulation:
             axis = rot @ c.axis1
             rel = self._pin_speed(c)
             stalled, target = False, None
+            if not self._motor_on.get(a.id, True):
+                self._motor_values[a.id] = (0.0, rel)
+                self._motor_state[a.id] = (False, None)
+                continue
             if a.motor in ("speed", "angle"):
                 cap = abs(self._value(a, "motor_torque"))
                 if a.motor == "speed":
@@ -679,7 +820,8 @@ class Simulation:
         out: dict[str, Readout] = {}
         for c in self._constraints:
             a = c.attachment
-            r = Readout(np.zeros(3), np.zeros(3), np.zeros(3), on_body=c.body1)
+            r = Readout(np.zeros(3), np.zeros(3), np.zeros(3), on_body=c.body1,
+                        broken=a.id in self.broken)
             if a.kind in ("pin", "weld"):
                 pos, rot = self.body_pose(c.body1)
                 r.point = pos + rot @ c.anchor1
@@ -704,7 +846,9 @@ class Simulation:
                 ends = (d.site_xpos[m.wrap_objid[adr]].copy(), d.site_xpos[m.wrap_objid[adr + 1]].copy())
                 r.ends = ends
                 r.point = (ends[0] + ends[1]) / 2
-                if a.kind == "spring":
+                if r.broken:
+                    r.tension = 0.0
+                elif a.kind == "spring":
                     r.tension = a.stiffness * (r.length - c.length) + a.damping * float(
                         d.ten_velocity[tid]
                     )

@@ -26,7 +26,7 @@
       "color": "#4C78A8",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "179e2b0a"
+      "id": "2f6e9868"
     },
     {
       "name": "Coupler",
@@ -52,7 +52,7 @@
       "color": "#F58518",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "6c4843e9"
+      "id": "c2af7561"
     },
     {
       "name": "Rocker",
@@ -78,14 +78,14 @@
       "color": "#54A24B",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "e2e256f6"
+      "id": "8c1859aa"
     }
   ],
   "attachments": [
     {
       "name": "Drive",
       "kind": "pin",
-      "body_a": "179e2b0a",
+      "body_a": "2f6e9868",
       "body_b": null,
       "point_a": [
         -0.15000000000000002,
@@ -113,13 +113,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "f227909d"
+      "motor_on": true,
+      "id": "054af863"
     },
     {
       "name": "Joint A",
       "kind": "pin",
-      "body_a": "179e2b0a",
-      "body_b": "6c4843e9",
+      "body_a": "2f6e9868",
+      "body_b": "c2af7561",
       "point_a": [
         0.15000000000000002,
         0,
@@ -146,13 +147,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "6951eb1c"
+      "motor_on": true,
+      "id": "8b43a38f"
     },
     {
       "name": "Joint B",
       "kind": "pin",
-      "body_a": "e2e256f6",
-      "body_b": "6c4843e9",
+      "body_a": "8c1859aa",
+      "body_b": "c2af7561",
       "point_a": [
         0.39999999999999997,
         0,
@@ -179,12 +181,13 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "6c19441a"
+      "motor_on": true,
+      "id": "1bddc264"
     },
     {
       "name": "Rocker pivot",
       "kind": "pin",
-      "body_a": "e2e256f6",
+      "body_a": "8c1859aa",
       "body_b": null,
       "point_a": [
         -0.39999999999999997,
@@ -212,11 +215,13 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "fc3cc54d"
+      "motor_on": true,
+      "id": "eac3915e"
     }
   ],
   "loads": [],
   "variables": [],
+  "rules": [],
   "settings": {
     "gravity": [
       0.0,

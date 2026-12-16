@@ -26,7 +26,7 @@
       "color": "#9AA3AD",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "5afed371"
+      "id": "1804b6f4"
     },
     {
       "name": "Arm",
@@ -52,7 +52,7 @@
       "color": "#F58518",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "8df3993f"
+      "id": "2e1c9909"
     },
     {
       "name": "Load",
@@ -78,15 +78,15 @@
       "color": "#54A24B",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "e65a7d59"
+      "id": "84646a5c"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "5afed371",
-      "body_b": "8df3993f",
+      "body_a": "1804b6f4",
+      "body_b": "2e1c9909",
       "point_a": [
         0,
         0,
@@ -113,13 +113,14 @@
       "motor_angle": "slew",
       "servo_stiffness": 80.0,
       "servo_damping": 30.0,
-      "id": "d6aa3745"
+      "motor_on": true,
+      "id": "0afdc4ad"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "8df3993f",
-      "body_b": "e65a7d59",
+      "body_a": "2e1c9909",
+      "body_b": "84646a5c",
       "point_a": [
         0.45,
         0,
@@ -146,7 +147,8 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "1ba2c577"
+      "motor_on": true,
+      "id": "0ea674cf"
     }
   ],
   "loads": [],
@@ -159,7 +161,7 @@
       "unit": "\u00b0",
       "lo": -180.0,
       "hi": 180.0,
-      "id": "4d023526"
+      "id": "baf5824f"
     },
     {
       "name": "hoist",
@@ -169,7 +171,7 @@
       "unit": "m",
       "lo": 0.15,
       "hi": 1.2,
-      "id": "767a78e8"
+      "id": "12179fbe"
     },
     {
       "name": "slew_error",
@@ -179,7 +181,7 @@
       "unit": "\u00b0",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "6f3315ac"
+      "id": "2da7ce79"
     },
     {
       "name": "rope_pull",
@@ -189,9 +191,10 @@
       "unit": "N",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "b90be30f"
+      "id": "14510bcd"
     }
   ],
+  "rules": [],
   "settings": {
     "gravity": [
       0.0,

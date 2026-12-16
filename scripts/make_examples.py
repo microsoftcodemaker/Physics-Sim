@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from physics_sim.profiles import build_table, parse_table_text
-from physics_sim.scene import Body, Scene
+from physics_sim.scene import Action, Body, Scene
 
 OUT = Path(__file__).resolve().parents[1] / "examples"
 
@@ -102,6 +102,24 @@ def controlled_crane() -> Scene:
     return s
 
 
+def rope_load_test() -> Scene:
+    """A rope pulled harder and harder until a rule breaks it at its rated load."""
+    s = Scene()
+    frame = s.add_body("box", position=[0, 0, 2.6], fixed=True)
+    frame.name, frame.size, frame.color = "Frame", [1.2, 0.3, 0.2], "#9AA3AD"
+    weight = s.add_body("box", position=[0, 0, 1.2], mass=5.0)
+    weight.name, weight.size = "Weight", [0.3, 0.3, 0.3]
+    rope = s.add_attachment("rope", body_a=frame.id, point_a=[0, 0, -0.1], body_b=weight.id,
+                            point_b=[0, 0, 0.15])
+    rope.name = "Test rope"
+    s.add_variable("parameter", name="rated_load", value=150.0, lo=50.0, hi=400.0, unit="N")
+    pull = s.add_load("force", weight.id, magnitude="40*t", direction=[0, 0, -1])
+    pull.name = "Pull"
+    s.add_rule(name="Rope fails", condition="Test_rope.tension > rated_load",
+               actions=[Action("break", rope.id), Action("off", pull.id), Action("pause")])
+    return s
+
+
 def four_bar() -> Scene:
     s = Scene()
     o2, o4 = np.array([0.0, 1.0]), np.array([1.0, 1.0])
@@ -171,7 +189,7 @@ def cart_push() -> Scene:
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push,
-               controlled_crane):
+               controlled_crane, rope_load_test):
         fn().save(OUT / f"{fn.__name__}.json")
         print("wrote", fn.__name__)
 

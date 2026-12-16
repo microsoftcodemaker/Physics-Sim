@@ -103,7 +103,7 @@ def kinds() -> tuple[list, list]:
 
 def shot(name: str) -> None:
     if shots:
-        app.processEvents()
+        QTest.qWait(150)  # let panels finish laying out after the last change
         win.grab().save(str(shots / f"interaction_{name}.png"))
 
 
@@ -394,6 +394,39 @@ def variables() -> None:
     check(win.scene.variables[0].value == 0.0, "the slider's last value is kept")
 
 
+def rules() -> None:
+    """A rule breaks a rope at its rated load, pauses, logs it and marks the plot."""
+    win.dirty = False
+    win.open_path(ROOT / "examples" / "rope_load_test.json")
+    win.control.setCurrentIndex(1)
+    app.processEvents()
+    check(len(win.rules._status) == 1, "the Rules tab shows the example's rule")
+    cards = win.rules.findChildren(QLabel)
+    check(not any(c.text().startswith("Add an action") for c in cards),
+          "the example's rule has no problems")
+    win.toggle_run()
+    for _ in range(400):
+        if not win.running:
+            break
+        win._advance()
+    rope = next(a for a in win.scene.attachments if a.name == "Test rope")
+    check(not win.running and abs(win.sim.time - 2.525) < 0.02,
+          f"the rule paused the run when the rope failed: t = {win.sim.time:.3f} s")
+    check(win.sim.readouts()[rope.id].broken
+          and not win.viewport._att_actors[rope.id][0].visibility,
+          "the broken rope is gone from the view")
+    check(win.rules.log.count() == 1 and "broke Test rope" in win.rules.log.item(0).text(),
+          "the event is logged")
+    check(len(win.plots._event_lines) == 1, "the event is marked on the plots")
+    check(win.rules._status[win.scene.rules[0].id].text().startswith("fired 1×"),
+          "the rule shows it fired")
+    check("Paused by Rope fails" in win.statusBar().currentMessage(), "the status bar says why")
+    shot("rule_fired")
+    win.reset_sim()
+    check(win.viewport._att_actors[rope.id][0].visibility and win.rules.add_rule.isEnabled(),
+          "Reset brings the rope back and makes rules editable")
+
+
 def main() -> int:
     def run():
         try:
@@ -401,6 +434,7 @@ def main() -> int:
             gizmos()
             time_loads()
             variables()
+            rules()
         except Exception:  # noqa: BLE001
             failures.append(traceback.format_exc())
             print(failures[-1])

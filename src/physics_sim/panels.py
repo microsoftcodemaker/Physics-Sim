@@ -570,6 +570,8 @@ class PropertyEditor(QWidget):
             self._vec(a, "axis", "Hinge axis", decimals=3, step=0.1)
             self._note("Axis in world axes at the start of the run.")
             self._motor_choice(a, free)
+            if a.motor != "none":
+                self._bool(a, "motor_on", "Motor on at start", structural=False)
             if a.motor == "speed":
                 self._number(a, "motor_speed", "Target speed", step=0.1, suffix="rad/s")
                 self._number(a, "motor_torque", "Max torque", lo=0, suffix="N·m")
@@ -657,6 +659,7 @@ class PropertyEditor(QWidget):
         else:
             self._vec(ld, "direction", "Direction", decimals=3, step=0.1)
         self._choice(ld, "frame", "Direction frame", LOAD_FRAMES, rebuild=False)
+        self._bool(ld, "enabled", "On at start", structural=False)
         if ld.kind == "impulse":
             self._float(ld, "fire_time", "Fire at", lo=-1, step=0.1, suffix="s")
             btn = QPushButton("Fire now")
@@ -672,7 +675,8 @@ class PropertyEditor(QWidget):
                        "Shapes ▾ fills in common ones. It can also use variables and "
                        "readings such as Box1.vx (see the Variables panel).")
         self._note("Point is in the body's frame. Direction frame 'body' turns the load "
-                   "with the body.")
+                   "with the body. A rule (Variables › Rules) can switch it on or off while "
+                   "running.")
 
     def _magnitude(self, ld: Load, units: str):
         """The expression field, with a menu of ready-made shapes beside it."""
@@ -887,6 +891,23 @@ class PlotPanel(QWidget):
         self._checked: set[str] = set()
         self._units: dict[str, str] = {}
         self._recorder = None
+        self._event_lines: list[pg.InfiniteLine] = []
+
+    def set_events(self, events) -> None:
+        """Mark when rules fired: a dashed line with the rule's name ((t, name, what) each)."""
+        for line in self._event_lines:
+            self.plot.removeItem(line)
+        self._event_lines = []
+        text = self.palette().text().color()
+        for t, name, what in events:
+            line = pg.InfiniteLine(
+                pos=t, angle=90, movable=False,
+                pen=pg.mkPen("#FFB000", width=1.5, style=Qt.PenStyle.DashLine),
+                label=name, labelOpts={"position": 0.92, "color": text, "anchors": [(0, 0), (0, 0)]},
+            )
+            line.setToolTip(f"t = {t:.3f} s  {name}: {what}")
+            self.plot.addItem(line, ignoreBounds=True)
+            self._event_lines.append(line)
 
     def set_channels(self, names: list[str], units: list[str] | None = None) -> None:
         units = units or [""] * len(names)

@@ -77,6 +77,7 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Make a load change over time | Select it. **Varies by: expression** takes any formula in `t`; **Shapes** fills in a step, ramp, pulse, sine, square wave, decaying oscillation or frequency sweep. **Varies by: table** uses time points: **Edit table / import CSV…** imports a CSV, TSV or text file (pick the time and value columns; times in ms or minutes are converted), pastes cells from a spreadsheet, or lets you type them. A table can hold one value per row (along Direction) or x, y, z (the whole vector), step or interpolate between points, repeat, and be scaled. A preview under the load shows it over time, with a line at the current simulation time. |
 | Run | The bar under the view: **Run/Pause** (Space), **Step** (S), **Reset** (Ctrl+R), speed, the clock, and **Export CSV**. It shows whether you are editing, running or paused, and stays put when the plots are closed. Also in the **Simulate** menu. |
 | Control things while running | Open **Variables** (beside the plots, or the button on the simulation bar). A **parameter** is a number with a slider you can drag while running; a **formula** is worked out every step, e.g. `error = target - Arm_pivot.angle`. Any field with an **ƒ** button in Properties (motor speed, torque or angle; spring rest length; rope or rod length) and every load magnitude can use them, along with readings of the simulation such as `Box1.vx` or `Hoist_rope.tension`. **Insert reading** lists every name. Variables are plotted and exported like everything else. The **Controlled crane** example slews its arm and winds its rope from two sliders. |
+| React to what happens | **Variables › Rules › + Rule**: **When** a condition becomes true (e.g. `Test_rope.tension > rated_load` or `Box1.x > 2`), do one or more actions in order: **Set parameter** (to a number or formula), **Turn on / Turn off** a load or a pin's motor, **Break** an attachment (it stops holding anything and disappears), **Fire impulse**, **Pause**. A rule fires once, or every time its condition turns from false to true. Firings are listed under **Events** and marked on the plots; formulas can read `Rule1.count` and `Rule1.last`. Loads and motors have **On at start** so a rule can switch them on later. The **Rope load test** example pulls a rope until it fails at its rated load. |
 | Drive a joint to an angle | Set a pin's **Motor** to **angle**: a servo that turns to the target (a number or formula, in degrees from where the run starts), with a stiffness, damping and torque limit. It reports STALLED when it can't reach the target within its limit. |
 | See what a body can still do | Select it: **Can move** counts the independent ways it can move (out of 6) and names what holds or drives it. Speed and angle motor modes are greyed out on a pin whose turn something else already decides, and a scene with a drive that fights an attachment won't run; the message names the culprit. Torque mode, forces, springs and ropes are pushes, so they are always allowed. |
 | Ground | Scene settings (click empty space): on or off, its size (a square centred on the origin; bodies past the edge fall off) and its friction. |
@@ -125,7 +126,8 @@ face-on (1.17 for a thin plate, less for long blocks end-on), and for cylinders 
 side-on by length to diameter, blended by how much each face shows. Joint reactions are computed
 from the solver's constraint forces via the constraint Jacobian.
 
-Each step starts by measuring pin angles, then works out formula variables, then loads,
+Each step starts by measuring pin angles, then works out formula variables, then checks
+rules (an action takes effect in the step its rule fires; Pause stops at that step), then loads,
 motors and lengths that use them (spring rest lengths, rope ranges and rod equalities are
 changed in the model as it runs). `freedom.py` decides what may be driven: every pin, weld and
 fixed-length rod is a set of rows in MuJoCo's constraint Jacobian, and a drive (a speed or
@@ -150,7 +152,9 @@ parallel, a rope, a rod, a pin, a weld, several forces, a torque and an impulse 
 time tables (momentum = area under the force curve, steps, repeats, x/y/z tables, body
 frame), CSV parsing (headers, ms times, semicolons, decimal commas, spreadsheet paste);
 formulas (memory helpers, ordering, loops, mistakes), feedback through variables, servos,
-winches and actuators, and the drive check (pins, welds, ropes, rods, a four-bar); simple and
+winches and actuators, and the drive check (pins, welds, ropes, rods, a four-bar); rules
+(a rope snapping at its limit, welds and pins letting go into free fall, switching loads and
+motors, a bang-bang loop, impulses, mistakes); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
 
@@ -165,5 +169,6 @@ weld reactions (force and moment), motor speed, and that every example's joints 
   on a light body can go unstable (the app stops and says so).
 - The drive check is made at the starting pose; a mechanism that locks up later (a rope
   going taut, links lining up) makes a motor stall at its torque limit instead.
-- Rules ("when this happens, do that": switch loads, break attachments, pause) and driven
-  supports that follow a path are planned next.
+- Bodies joined by an attachment that breaks still don't collide with each other (MuJoCo
+  fixes which pairs may touch when the scene is built).
+- Driven supports that follow a set path, and slider joints, are planned next.

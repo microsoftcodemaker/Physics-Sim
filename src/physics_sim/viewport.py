@@ -629,6 +629,14 @@ class Viewport(QWidget):
         for a in scene.attachments:
             actors = self._att_actors.get(a.id, [])
             r = readouts.get(a.id)
+            broken = r is not None and r.broken
+            for actor in actors:  # a rule broke it: it is gone
+                actor.visibility = not broken
+            arrow = self._reaction_actors.get(a.id)
+            if broken:
+                if arrow is not None:
+                    arrow.visibility = False
+                continue
             if a.kind in ("pin", "weld"):
                 anchor = r.point if r is not None else scene.world_point(a.body_a, a.point_a)
                 if a.kind == "pin":

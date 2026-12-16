@@ -32,7 +32,8 @@ def readings_menu(scene: Scene, pick, parent=None) -> QMenu:
     menu = QMenu("Insert reading", parent)
     groups = (("Bodies", [(b.name, "body") for b in scene.bodies]),
               ("Attachments", [(a.name, a.kind) for a in scene.attachments]),
-              ("Loads", [(ld.name, "load") for ld in scene.loads]))
+              ("Loads", [(ld.name, "load") for ld in scene.loads]),
+              ("Rules", [(r.name, "rule") for r in scene.rules]))
     for title, items in groups:
         if not items:
             continue
@@ -144,7 +145,7 @@ class VariablesPanel(QWidget):
         self.add_formula.setEnabled(self._editable)
         if self.scene is None:
             return
-        self.insert.setMenu(readings_menu(self.scene, self._insert, self.insert))
+        self.refresh_menu()
         heads = ("Name", "", "Value or formula", "", "Slider range", "Now", "Unit", "")
         for col, text in enumerate(heads):
             lab = QLabel(text)
@@ -164,6 +165,11 @@ class VariablesPanel(QWidget):
             hint.setStyleSheet("color: palette(placeholder-text);")
             self.grid.addWidget(hint, 1, 0, 1, 8)
         self.validate()
+
+    def refresh_menu(self) -> None:
+        """Rebuild Insert reading (names change as the scene is edited)."""
+        if self.scene is not None:
+            self.insert.setMenu(readings_menu(self.scene, self._insert, self.insert))
 
     def _row(self, row: int, v: Variable) -> None:
         g = self.grid
@@ -335,9 +341,20 @@ class VariablesPanel(QWidget):
         self.status.setText("")  # only problems show here, so the rows keep the room
 
     def show_values(self, values: dict[str, float] | None) -> None:
-        """Show each formula's value now (None: not running)."""
+        """Show each formula's value now, and parameters a rule has set (None: not running)."""
         for name, lab in self._now.items():
             lab.setText("–" if values is None or name not in values else f"{values[name]:.4g}")
+        for name, (spin, slider) in self._param_widgets.items():
+            if values is not None and name in values and spin.value() != values[name]:
+                v = next(v for v in self.scene.variables if v.name == name)
+                for w in (spin, slider):
+                    w.blockSignals(True)
+                spin.setValue(values[name])
+                span = v.hi - v.lo
+                slider.setValue(0 if span <= 0 else round((values[name] - v.lo) / span
+                                                          * SLIDER_STEPS))
+                for w in (spin, slider):
+                    w.blockSignals(False)
 
     # ---- inserting readings into the last formula typed in
 

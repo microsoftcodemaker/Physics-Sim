@@ -19,6 +19,10 @@ TWO_POINT_KINDS = ("spring", "rope", "rod")
 LOAD_KINDS = ("force", "torque", "impulse")
 MOTOR_MODES = ("none", "speed", "torque", "angle")
 VARIABLE_KINDS = ("parameter", "formula")
+# what a rule can do, with the kind of item each acts on
+ACTION_KINDS = ("set", "on", "off", "break", "fire", "pause")
+ACTION_LABELS = {"set": "Set parameter", "on": "Turn on", "off": "Turn off",
+                 "break": "Break", "fire": "Fire impulse", "pause": "Pause"}
 Number = float | str  # a fixed value, or a formula (see physics_sim.expressions)
 LOAD_FRAMES = ("world", "body")
 LOAD_SOURCES = ("expression", "table")
@@ -127,6 +131,7 @@ class Attachment:
     motor_angle: Number = 0.0
     servo_stiffness: float = 50.0  # N·m/rad
     servo_damping: float = 5.0  # N·m·s/rad
+    motor_on: bool = True  # the motor runs from the start (a rule can switch it)
     id: str = field(default_factory=new_id)
 
 
@@ -159,6 +164,7 @@ class Load:
     interpolation: str = "linear"  # "linear" or "step"
     repeat: bool = False  # play the table again from its start once it ends
     table_scale: float = 1.0
+    enabled: bool = True  # acts from the start (a rule can switch it)
     id: str = field(default_factory=new_id)
 
     def uses_table(self) -> bool:
@@ -184,6 +190,34 @@ class Variable:
 
 
 @dataclass
+class Action:
+    """One thing a rule does. ``target`` is an item's id: a parameter (set), a load or
+    a pin's motor (on, off), an attachment (break) or an impulse (fire). ``value`` is
+    the formula a parameter is set to."""
+
+    kind: str = "pause"
+    target: str = ""
+    value: str = "0"
+
+
+@dataclass
+class Rule:
+    """When ``condition`` becomes true, do ``actions`` in order.
+
+    The condition is a formula; non-zero counts as true. The rule fires when it
+    turns from false to true (also at the start if it is true then): once, or
+    every time with ``repeat``.
+    """
+
+    name: str
+    condition: str = "t > 1"
+    actions: list[Action] = field(default_factory=list)
+    repeat: bool = False
+    enabled: bool = True
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
 class Settings:
     gravity: list[float] = field(default_factory=lambda: [0.0, 0.0, -9.81])
     air_density: float = AIR_DENSITY  # kg/m³ for air drag; 0 turns air drag off
@@ -203,6 +237,7 @@ class Scene:
     attachments: list[Attachment] = field(default_factory=list)
     loads: list[Load] = field(default_factory=list)
     variables: list[Variable] = field(default_factory=list)
+    rules: list[Rule] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
 
     # ---- lookup
@@ -212,8 +247,8 @@ class Scene:
             return None
         return next((b for b in self.bodies if b.id == body_id), None)
 
-    def item(self, item_id: str) -> Body | Attachment | Load | Variable | None:
-        for group in (self.bodies, self.attachments, self.loads, self.variables):
+    def item(self, item_id: str) -> Body | Attachment | Load | Variable | Rule | None:
+        for group in (self.bodies, self.attachments, self.loads, self.variables, self.rules):
             for it in group:
                 if it.id == item_id:
                     return it
@@ -225,7 +260,7 @@ class Scene:
 
     def unique_name(self, prefix: str) -> str:
         taken = {it.name for it in (*self.bodies, *self.attachments, *self.loads,
-                                    *self.variables)}
+                                    *self.variables, *self.rules)}
         n = 1
         while f"{prefix}{n}" in taken:
             n += 1
@@ -271,6 +306,16 @@ class Scene:
         ]
         self.loads = [ld for ld in self.loads if ld.id != item_id and ld.body != item_id]
         self.variables = [v for v in self.variables if v.id != item_id]
+        self.rules = [r for r in self.rules if r.id != item_id]
+        # actions on anything that is gone go too
+        alive = {it.id for it in (*self.attachments, *self.loads, *self.variables)}
+        for r in self.rules:
+            r.actions = [a for a in r.actions if a.kind == "pause" or a.target in alive]
+
+    def add_rule(self, **kw) -> Rule:
+        r = Rule(name=kw.pop("name", None) or self.unique_name("Rule"), **kw)
+        self.rules.append(r)
+        return r
 
     def add_variable(self, kind: str = "parameter", **kw) -> Variable:
         name = kw.pop("name", None) or self.unique_name("p" if kind == "parameter" else "f")
@@ -298,6 +343,8 @@ class Scene:
             attachments=[build(Attachment, d) for d in data.get("attachments", [])],
             loads=[build(Load, d) for d in data.get("loads", [])],
             variables=[build(Variable, d) for d in data.get("variables", [])],
+            rules=[build(Rule, {**d, "actions": [build(Action, a) for a in d.get("actions", [])]})
+                   for d in data.get("rules", [])],
             settings=build(Settings, data.get("settings", {})),
         )
 

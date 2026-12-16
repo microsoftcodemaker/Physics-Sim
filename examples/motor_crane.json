@@ -26,7 +26,7 @@
       "color": "#9AA3AD",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "d0a1aff7"
+      "id": "d50eb9ba"
     },
     {
       "name": "Arm",
@@ -52,7 +52,7 @@
       "color": "#F58518",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "32c2120f"
+      "id": "5fc4c643"
     },
     {
       "name": "Load",
@@ -78,15 +78,15 @@
       "color": "#54A24B",
       "auto_drag": true,
       "drag_coefficient": 1.0,
-      "id": "44d75691"
+      "id": "19d2960a"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "d0a1aff7",
-      "body_b": "32c2120f",
+      "body_a": "d50eb9ba",
+      "body_b": "5fc4c643",
       "point_a": [
         0,
         0,
@@ -113,13 +113,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "9227becc"
+      "motor_on": true,
+      "id": "7f615852"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "32c2120f",
-      "body_b": "44d75691",
+      "body_a": "5fc4c643",
+      "body_b": "19d2960a",
       "point_a": [
         0.45,
         0,
@@ -146,11 +147,13 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
-      "id": "1861d1c4"
+      "motor_on": true,
+      "id": "0af1ef85"
     }
   ],
   "loads": [],
   "variables": [],
+  "rules": [],
   "settings": {
     "gravity": [
       0.0,

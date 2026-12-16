@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from physics_sim.icons import tool_icon
 from physics_sim.panels import PlotPanel, PropertyEditor, SceneTree
+from physics_sim.rules_panel import ControlPanel, RulesPanel
 from physics_sim.scene import (
     ATTACHMENT_KINDS,
     LOAD_KINDS,
@@ -62,6 +63,7 @@ class MainWindow(QMainWindow):
         self._redo: list[dict] = []
         self._snapshot = self.scene.to_dict()
         self._tick_count = 0
+        self._events_shown = 0
 
         self.viewport = Viewport(self)
         # the select / move / rotate / scale tools sit in a strip down the view's left edge
@@ -85,11 +87,13 @@ class MainWindow(QMainWindow):
         self.props = PropertyEditor()
         self.plots = PlotPanel()
         self.variables = VariablesPanel()
+        self.rules = RulesPanel()
+        self.control = ControlPanel(self.variables, self.rules)
         self._dock("Scene", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea)
         self._dock("Properties", self.props, Qt.DockWidgetArea.RightDockWidgetArea)
         self._dock("Plots", self.plots, Qt.DockWidgetArea.BottomDockWidgetArea)
         # variables sit beside the plots: both are used while the simulation runs
-        self._dock("Variables", self.variables, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self._dock("Variables", self.control, Qt.DockWidgetArea.BottomDockWidgetArea)
         self.splitDockWidget(self.findChild(QDockWidget, "Plots"),
                              self.findChild(QDockWidget, "Variables"), Qt.Orientation.Horizontal)
         QTimer.singleShot(0, self.size_bottom_docks)  # once the window has its size
@@ -251,7 +255,7 @@ class MainWindow(QMainWindow):
         vars_dock = self.findChild(QDockWidget, "Variables")
         vars_action = self._act("Variables", lambda: self._show_dock(vars_dock),
                                 tip="Show the Variables panel: parameters with sliders you "
-                                    "can drag while running, and formulas")
+                                    "can drag while running, formulas, and rules")
         vars_action.setIcon(tool_icon("sliders"))
         self.transport.add_panel_button(vars_action)
         self.edit_actions += [self.undo_action, self.redo_action, self.delete_action,
@@ -272,6 +276,7 @@ class MainWindow(QMainWindow):
         self.props.changed.connect(self._property_changed)
         self.variables.changed.connect(self._variables_changed)
         self.variables.parameterChanged.connect(self._parameter_changed)
+        self.rules.changed.connect(self._variables_changed)
         self.props.fireImpulse.connect(self.fire_impulse)
 
     # --------------------------------------------------------------- editing
@@ -301,6 +306,7 @@ class MainWindow(QMainWindow):
         dock.raise_()
 
     def _variables_changed(self, structural: bool) -> None:
+        self.variables.refresh_menu()
         if self.sim is None:
             self._commit(structural=False)
             if structural:  # previews and formula checks in Properties use variables
@@ -317,6 +323,7 @@ class MainWindow(QMainWindow):
         self.viewport.set_scene(self.scene)
         self.tree.set_scene(self.scene, self.selected)
         self.variables.set_scene(self.scene)
+        self.rules.set_scene(self.scene)
         self._show_properties()
 
     def _show_properties(self) -> None:
@@ -472,6 +479,11 @@ class MainWindow(QMainWindow):
         self.props.set_editable(False)
         self.variables.set_editable(False)
         self.variables.show_values(self.sim.variables())
+        self.rules.set_editable(False)
+        self.rules.clear_events()
+        self.rules.show_state(self.sim)
+        self.plots.set_events([])
+        self._events_shown = 0
         return True
 
     def _set_running(self, running: bool, slow: bool = False) -> None:
@@ -507,6 +519,8 @@ class MainWindow(QMainWindow):
         self.props.set_editable(True)
         self.variables.set_editable(True)
         self.variables.show_values(None)
+        self.rules.set_editable(True)
+        self.rules.show_state(None)
         self.props.set_time(None)
         self._update_readout()
         self._set_running(False)
@@ -548,6 +562,16 @@ class MainWindow(QMainWindow):
                                   slow and self.running)
         self.props.set_time(sim.time)
         self.variables.show_values(sim.variables())
+        self.rules.show_state(sim)
+        if len(sim.events) != self._events_shown:
+            self._events_shown = len(sim.events)
+            self.plots.set_events(sim.events)
+            self.plots.update_data(self.recorder)
+        if sim.pause_requested:  # a rule's Pause action
+            sim.pause_requested = False
+            self._set_running(False)
+            t, name, _ = next(e for e in reversed(sim.events) if "paused" in e[2])
+            self.statusBar().showMessage(f"Paused by {name} at t = {t:.3f} s")
 
     def _update_readout(self) -> None:
         sim, item = self.sim, self.scene.item(self.selected) if self.selected else None
@@ -591,6 +615,8 @@ class MainWindow(QMainWindow):
                                      + ("   STALLED at max torque" if r.stalled else ""))
             else:
                 lines += [f"tension  {r.tension:.3f} N", f"length   {r.length:.4f} m"]
+            if r is not None and r.broken:
+                lines = ["BROKEN by a rule: it no longer holds anything."]
         self.props.set_readout("\n".join(lines))
 
     # ------------------------------------------------------------------ files

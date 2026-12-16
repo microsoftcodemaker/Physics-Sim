@@ -38,12 +38,14 @@ _JOINT = {"Fx": "N", "Fy": "N", "Fz": "N", "F": "N", "Mx": "N·m", "My": "N·m",
 _LINE = {"tension": "N", "length": "m", "L0": "m"}
 READINGS: dict[str, dict[str, str]] = {
     "body": _BODY,
-    "pin": {"angle": "°", "speed": "rad/s", **_JOINT, "torque": "N·m"},
-    "weld": dict(_JOINT),
-    "spring": dict(_LINE),
-    "rope": dict(_LINE),
-    "rod": dict(_LINE),
-    "load": {"value": ""},
+    "pin": {"angle": "°", "speed": "rad/s", **_JOINT, "torque": "N·m", "motor_on": "",
+            "broken": ""},
+    "weld": {**_JOINT, "broken": ""},
+    "spring": {**_LINE, "broken": ""},
+    "rope": {**_LINE, "broken": ""},
+    "rod": {**_LINE, "broken": ""},
+    "load": {"value": "", "on": ""},
+    "rule": {"count": "", "last": "s"},
 }
 READING_HELP = {
     **dict.fromkeys(("x", "y", "z"), "position"),
@@ -56,6 +58,9 @@ READING_HELP = {
     "F": "size of the joint force", "M": "size of the joint moment",
     "torque": "motor torque", "tension": "pull (+) or push (−)", "length": "length now",
     "L0": "distance at the start", "value": "load value",
+    "broken": "1 once broken by a rule", "motor_on": "1 while the motor runs",
+    "on": "1 while the load acts", "count": "times the rule has fired",
+    "last": "when it last fired (−1: not yet)",
 }
 
 
