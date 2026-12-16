@@ -9,8 +9,8 @@ springs, apply loads, run it, and read the forces.
 **Scene editing**
 - Place primitives (box, cylinder, sphere) by dragging them across a ground grid, with
   move and rotate handles and snapping to the grid and to faces.
-- A property panel with exact values: position, orientation, size, mass, material,
-  friction, restitution, and whether a body is fixed.
+- A property panel with exact values: position, orientation, size, mass, friction,
+  colour, and whether a body is fixed.
 - Click a point on a body's surface to choose where an attachment or load acts.
 - Save and load scenes as JSON.
 
@@ -54,9 +54,68 @@ Requires Python 3.11 or later.
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-python -m physics_sim
+python -m physics_sim                       # empty scene
+python -m physics_sim examples\four_bar.json # or open one directly
 ```
 
-## Status
+## Using it
 
-Repository skeleton only; nothing is implemented yet.
+| To | Do |
+| --- | --- |
+| Add a body | **+ Box / + Cylinder / + Sphere** in the toolbar |
+| Move a body | Drag it (snaps to the grid). **Shift**+drag moves it up and down; hold **Alt** to stop snapping. |
+| Rotate | **R** turns the selected body 15° about z; exact angles in the Properties panel |
+| Rest on the ground | **G** |
+| Pin / weld | Pick the tool, click the joint point on one body, then click the other body (or the ground). The hinge axis points at you, rounded to the nearest world axis. |
+| Spring / rope / rod | Pick the tool, click one end, then the other end |
+| Force / torque / impulse | Pick the tool, click a point on a body |
+| Edit anything | Select it in the view or the Scene list, change it in Properties |
+| Run | **Space** runs and pauses, **S** steps one frame, **Ctrl+R** stops and returns to editing |
+| Read results | Select an item while running to see its forces; tick quantities in Plots; **Ctrl+E** exports CSV |
+| Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
+
+Load magnitudes are expressions in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`.
+Arrows: blue loads, purple torques, orange joint reactions (force on the body named in the
+readout). With arrow scale 0 they size themselves; the status bar shows the scale.
+
+**Sign conventions.** Pin and weld readouts give the force and moment the joint applies to
+the named body, with the moment taken about the joint point. Spring, rope and rod tension is
+positive when pulling the ends together (a spring in compression reads negative).
+
+## How it works
+
+`scene.py` holds the editable model and JSON format. `simulation.py` compiles it to MuJoCo:
+
+| Attachment | MuJoCo |
+| --- | --- |
+| pin | two `connect` constraints on the hinge axis (so closed loops like a four-bar work) |
+| weld | `weld` constraint |
+| spring | spatial tendon with stiffness, damping and rest length |
+| rope | spatial tendon with an upper length limit (pulls only) |
+| rod | spatial tendon held at fixed length by a `tendon` equality |
+
+Constraints are made stiffer than MuJoCo's defaults, so joints don't visibly sag. Loads, drag
+and motors are applied as external forces each step. Joint reactions are computed
+from the solver's constraint forces via the constraint Jacobian.
+
+## Checks
+
+```powershell
+pytest                             # physics against hand calculations
+ruff check src tests scripts
+python scripts\check_ui_clipping.py  # opens the app at 3 window sizes; fails on any clipped text
+python scripts\make_examples.py      # regenerate examples\*.json
+```
+
+The tests compare against textbook results: free fall, terminal velocity, simple and
+compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
+weld reactions (force and moment), motor speed, and that every example's joints hold together.
+
+## Not yet
+
+- Move/rotate handles in the view (use drag, **R** and the Properties panel), and snapping
+  to other bodies' faces.
+- Restitution (bounciness) and per-pair friction.
+- Prismatic (slider) joints and gears.
+- Motors are a proportional speed controller applied as an external torque; a very high
+  gain on a light body can go unstable (the app stops and says so).

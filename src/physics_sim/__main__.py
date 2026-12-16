@@ -1,10 +1,12 @@
-"""Entry point: python -m physics_sim"""
+"""Entry point: python -m physics_sim [scene.json]"""
 
-from physics_sim import __version__
+import sys
 
 
 def main() -> None:
-    print(f"Physics Sim {__version__}: not implemented yet.")
+    from physics_sim.app import run
+
+    sys.exit(run())
 
 
 if __name__ == "__main__":

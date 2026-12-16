@@ -1,0 +1,608 @@
+"""Main window."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QApplication,
+    QDockWidget,
+    QDoubleSpinBox,
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QToolBar,
+)
+
+from physics_sim.panels import PlotPanel, PropertyEditor, SceneTree
+from physics_sim.scene import (
+    ATTACHMENT_KINDS,
+    LOAD_KINDS,
+    SHAPES,
+    Body,
+    Load,
+    Scene,
+    euler_xyz_to_matrix,
+    matrix_to_euler_xyz,
+)
+from physics_sim.simulation import Recorder, SceneError, Simulation
+from physics_sim.viewport import Viewport
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+FPS = 60
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, path: str | None = None):
+        super().__init__()
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1500, int(screen.width() * 0.92)), min(950, int(screen.height() * 0.9)))
+        self.scene = Scene()
+        self.path: Path | None = None
+        self.dirty = False
+        self.selected = ""
+        self.sim: Simulation | None = None
+        self.recorder: Recorder | None = None
+        self.running = False
+        self._undo: list[dict] = []
+        self._redo: list[dict] = []
+        self._snapshot = self.scene.to_dict()
+        self._tick_count = 0
+
+        self.viewport = Viewport(self)
+        self.setCentralWidget(self.viewport)
+        self.tree = SceneTree()
+        self.props = PropertyEditor()
+        self.plots = PlotPanel()
+        self._dock("Scene", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea)
+        self._dock("Properties", self.props, Qt.DockWidgetArea.RightDockWidgetArea)
+        self._dock("Plots", self.plots, Qt.DockWidgetArea.BottomDockWidgetArea)
+        # plots take about a quarter of the height, so short screens keep a usable 3D view
+        self.resizeDocks([self.findChild(QDockWidget, "Plots")],
+                         [max(150, min(300, self.height() // 4))], Qt.Orientation.Vertical)
+
+        self.time_label = QLabel("t = 0.000 s   (editing)")
+        self.time_label.setMinimumWidth(
+            self.time_label.fontMetrics().horizontalAdvance(
+                "t = 0000.000 s   paused  (slower than real time)") + 8)
+        self.arrow_label = QLabel()
+        self.arrow_label.setStyleSheet("padding: 0 10px;")
+        self.statusBar().addPermanentWidget(self.arrow_label)
+        self.statusBar().addPermanentWidget(self.time_label)
+
+        self._build_actions()
+        self._connect()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(1000 // FPS)
+
+        if path:
+            self.open_path(Path(path))
+        else:
+            self._refresh_all()
+        self._update_title()
+
+    # ------------------------------------------------------------------ setup
+
+    def _dock(self, title: str, widget, area) -> None:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(title)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+
+    def _act(self, text, slot=None, shortcut=None, checkable=False, tip=None) -> QAction:
+        a = QAction(text, self)
+        if shortcut:
+            a.setShortcut(QKeySequence(shortcut))
+        a.setCheckable(checkable)
+        if tip:
+            a.setToolTip(tip)
+            a.setStatusTip(tip)
+        if slot:
+            a.triggered.connect(slot)
+        return a
+
+    def _build_actions(self) -> None:
+        mb = self.menuBar()
+        file_menu = mb.addMenu("&File")
+        file_menu.addAction(self._act("&New", self.new_scene, "Ctrl+N"))
+        file_menu.addAction(self._act("&Open…", self.open_dialog, "Ctrl+O"))
+        file_menu.addAction(self._act("&Save", self.save, "Ctrl+S"))
+        file_menu.addAction(self._act("Save &As…", self.save_as, "Ctrl+Shift+S"))
+        examples = file_menu.addMenu("Examples")
+        for p in sorted(EXAMPLES.glob("*.json")):
+            examples.addAction(self._act(p.stem.replace("_", " ").capitalize(),
+                                         lambda _=False, p=p: self.open_path(p)))
+        file_menu.addSeparator()
+        self.export_action = self._act("Export &CSV…", self.export_csv, "Ctrl+E")
+        file_menu.addAction(self.export_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self._act("&Quit", self.close, "Ctrl+Q"))
+
+        edit = mb.addMenu("&Edit")
+        self.undo_action = self._act("&Undo", self.undo, "Ctrl+Z")
+        self.redo_action = self._act("&Redo", self.redo, "Ctrl+Y")
+        self.delete_action = self._act("&Delete", self.delete_selected, "Delete")
+        self.rotate_action = self._act("&Rotate 15° about z", self.rotate_selected, "R")
+        self.ground_action = self._act("Place on &ground", self.place_on_ground, "G")
+        self.duplicate_action = self._act("D&uplicate", self.duplicate_selected, "Ctrl+D")
+        for a in (self.undo_action, self.redo_action, None, self.delete_action,
+                  self.duplicate_action, self.rotate_action, self.ground_action):
+            edit.addSeparator() if a is None else edit.addAction(a)
+
+        view = mb.addMenu("&View")
+        view.addAction(self._act("Reset camera", self.viewport.reset_camera, "Home"))
+        for dock in self.findChildren(QDockWidget):
+            view.addAction(dock.toggleViewAction())
+
+        tb = QToolBar("Build")
+        tb.setObjectName("Build")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(tb)
+        self.build_bar = tb
+        self.edit_actions: list[QAction] = []
+        for shape in SHAPES:
+            a = self._act(f"+ {shape.capitalize()}", lambda _=False, s=shape: self.add_body(s),
+                          tip=f"Add a {shape}")
+            tb.addAction(a)
+            self.edit_actions.append(a)
+        tb.addSeparator()
+
+        self.mode_group = QActionGroup(self)
+        self.mode_actions: dict[str, QAction] = {}
+        tips = {
+            "select": "Select and drag bodies (Esc)",
+            "pin": "Hinge: click the pivot on one body, then the other body or the ground",
+            "weld": "Rigid joint: click the joint point, then the other body",
+            "spring": "Spring: click one end, then the other",
+            "rope": "Rope (pulls only): click one end, then the other",
+            "rod": "Rigid rod (fixed length): click one end, then the other",
+            "force": "Point force: click a point on a body",
+            "torque": "Torque: click a body",
+            "impulse": "Impulse: click a point on a body",
+        }
+        for i, mode in enumerate(("select", *ATTACHMENT_KINDS, *LOAD_KINDS)):
+            if mode in ("pin", "force"):
+                tb.addSeparator()
+            a = self._act(mode.capitalize(), lambda _=False, m=mode: self.set_mode(m),
+                          checkable=True, tip=tips[mode])
+            self.mode_group.addAction(a)
+            self.mode_actions[mode] = a
+            tb.addAction(a)
+            if mode != "select":
+                self.edit_actions.append(a)
+        self.mode_actions["select"].setChecked(True)
+        tb = QToolBar("Simulate")
+        tb.setObjectName("Simulate")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(tb)
+        self.sim_bar = tb
+        self._bars_wrapped = False
+
+        self.run_action = self._act("▶ Run", self.toggle_run, "Space", tip="Run or pause (Space)")
+        self.step_action = self._act("Step", self.step_once, "S", tip="Advance one frame")
+        self.reset_action = self._act("■ Reset", self.reset_sim, "Ctrl+R",
+                                      tip="Stop and return to editing")
+        for a in (self.run_action, self.step_action, self.reset_action):
+            tb.addAction(a)
+        tb.addWidget(QLabel(" Speed "))
+        self.speed = QDoubleSpinBox()
+        self.speed.setRange(0.05, 10)
+        self.speed.setValue(1.0)
+        self.speed.setSingleStep(0.25)
+        self.speed.setSuffix(" ×")
+        tb.addWidget(self.speed)
+        self.edit_actions += [self.undo_action, self.redo_action, self.delete_action,
+                              self.rotate_action, self.ground_action, self.duplicate_action]
+
+        QShortcut(QKeySequence("Esc"), self, self._escape)
+
+    def _connect(self) -> None:
+        vp = self.viewport
+        vp.itemClicked.connect(self.select)
+        vp.bodyDragged.connect(lambda _: self.props.refresh_values())
+        vp.dragFinished.connect(lambda _: self._commit(structural=False))
+        vp.attachmentRequested.connect(self._create_attachment)
+        vp.loadRequested.connect(self._create_load)
+        vp.status.connect(lambda msg: self.statusBar().showMessage(msg))
+        vp.arrowScale.connect(self.arrow_label.setText)
+        self.tree.itemSelected.connect(self.select)
+        self.props.changed.connect(self._property_changed)
+        self.props.fireImpulse.connect(self.fire_impulse)
+
+    # --------------------------------------------------------------- editing
+
+    def _commit(self, structural: bool = True) -> None:
+        """Record an edit for undo and refresh what depends on it."""
+        snap = self.scene.to_dict()
+        if snap != self._snapshot:
+            self._undo.append(self._snapshot)
+            self._redo.clear()
+            self._snapshot = snap
+            self.dirty = True
+            self._update_title()
+        if structural:
+            self.viewport.rebuild()
+            self.tree.set_scene(self.scene, self.selected)
+        else:
+            self.viewport.update_poses(render=True)
+
+    def _property_changed(self, item_id: str, structural: bool) -> None:
+        self._commit(structural=True)
+        if structural:
+            self.tree.set_scene(self.scene, self.selected)
+
+    def _refresh_all(self) -> None:
+        self.viewport.set_scene(self.scene)
+        self.tree.set_scene(self.scene, self.selected)
+        self._show_properties()
+
+    def _show_properties(self) -> None:
+        item = self.scene.item(self.selected) if self.selected else None
+        self.props.show_item(self.scene, item if item else self.scene.settings)
+        self._update_readout()
+
+    def select(self, item_id: str) -> None:
+        if item_id and self.scene.item(item_id) is None:
+            item_id = ""
+        self.selected = item_id
+        self.tree.select(item_id)
+        self.viewport.set_selection(item_id)
+        self._show_properties()
+
+    def set_mode(self, mode: str) -> None:
+        self.mode_actions[mode].setChecked(True)
+        self.viewport.set_mode(mode)
+
+    def _escape(self) -> None:
+        if self.viewport._pending is not None:
+            self.viewport.cancel_pending()
+        elif self.viewport.mode != "select":
+            self.set_mode("select")
+        else:
+            self.select("")
+
+    def _free_spot(self, b: Body) -> None:
+        cam = self.viewport.plotter.camera
+        focal, eye = np.asarray(cam.focal_point), np.asarray(cam.position)
+        look = focal - eye
+        right = np.array([look[1], -look[0], 0.0])
+        right = right / (np.linalg.norm(right) or 1.0)
+        spot = np.round(focal[:2], 1)
+        others = [np.asarray(o.position[:2]) for o in self.scene.bodies if o is not b]
+        while any(np.linalg.norm(spot - o) < 0.35 for o in others):
+            spot = np.round(spot + 0.4 * right[:2], 1)
+        b.position = [float(spot[0]), float(spot[1]), b.half_height()]
+
+    def add_body(self, shape: str) -> None:
+        if self.sim is not None:
+            return
+        b = self.scene.add_body(shape)
+        self._free_spot(b)
+        self.selected = b.id
+        self._commit()
+        self.select(b.id)
+
+    def _create_attachment(self, kind, a, pa, b, pb) -> None:
+        if a is None and b is None:
+            self.statusBar().showMessage("At least one end must be on a body.")
+            return
+        body_a, body_b = self.scene.body(a), self.scene.body(b)
+        local_a = list(body_a.to_local(pa) if body_a else pa)
+        local_b = list(body_b.to_local(pb) if body_b else pb)
+        kw = {"body_a": a, "body_b": b, "point_a": local_a, "point_b": local_b}
+        if kind == "pin":
+            kw["axis"] = self.viewport.view_axis()
+        att = self.scene.add_attachment(kind, **kw)
+        self.set_mode("select")
+        self._commit()
+        self.select(att.id)
+        self.statusBar().showMessage(
+            f"Added {att.name}: {self.scene.body_name(a)} – {self.scene.body_name(b)}."
+        )
+
+    def _create_load(self, kind, body_id, point) -> None:
+        b = self.scene.body(body_id)
+        kw = {"point": list(b.to_local(point))}
+        if kind == "torque":
+            kw = {"direction": self.viewport.view_axis()}
+        ld = self.scene.add_load(kind, body_id, **kw)
+        self.set_mode("select")
+        self._commit()
+        self.select(ld.id)
+
+    def delete_selected(self) -> None:
+        if self.sim is None and self.selected:
+            self.scene.remove(self.selected)
+            self.selected = ""
+            self._commit()
+            self.select("")
+
+    def duplicate_selected(self) -> None:
+        b = self.scene.item(self.selected)
+        if self.sim is not None or not isinstance(b, Body):
+            return
+        data = json.loads(json.dumps(b.__dict__))
+        data.pop("id")
+        data["name"] = self.scene.unique_name(b.shape.capitalize())
+        copy = Body(**data)
+        copy.position = [b.position[0] + 0.4, b.position[1], b.position[2]]
+        self.scene.bodies.append(copy)
+        self._commit()
+        self.select(copy.id)
+
+    def rotate_selected(self) -> None:
+        b = self.scene.item(self.selected)
+        if self.sim is None and isinstance(b, Body):
+            rz = euler_xyz_to_matrix([0, 0, 15])
+            b.rotation = [round(v, 6) for v in matrix_to_euler_xyz(rz @ b.matrix())]
+            self._commit()
+            self.props.refresh_values()
+
+    def place_on_ground(self) -> None:
+        b = self.scene.item(self.selected)
+        if self.sim is None and isinstance(b, Body):
+            b.position[2] = b.half_height()
+            self._commit(structural=False)
+            self.props.refresh_values()
+
+    def _restore(self, snap: dict) -> None:
+        self.scene = Scene.from_dict(snap)
+        self._snapshot = snap
+        self.dirty = True
+        if not self.scene.item(self.selected):
+            self.selected = ""
+        self._refresh_all()
+        self.viewport.set_selection(self.selected)
+        self._update_title()
+
+    def undo(self) -> None:
+        if self.sim is None and self._undo:
+            self._redo.append(self._snapshot)
+            self._restore(self._undo.pop())
+
+    def redo(self) -> None:
+        if self.sim is None and self._redo:
+            self._undo.append(self._snapshot)
+            self._restore(self._redo.pop())
+
+    # ------------------------------------------------------------- simulation
+
+    def _start(self) -> bool:
+        if self.sim is not None:
+            return True
+        try:
+            self.sim = Simulation(self.scene)
+        except SceneError as exc:
+            QMessageBox.warning(self, "Cannot run this scene", str(exc))
+            return False
+        self.recorder = Recorder(self.sim.channel_names())
+        self.recorder.add(self.sim.sample())
+        self.plots.set_channels(self.recorder.names)
+        self.plots.update_data(self.recorder)
+        self.set_mode("select")
+        self.viewport.set_simulation(self.sim)
+        self.viewport.set_selection(self.selected)
+        for a in self.edit_actions:
+            a.setEnabled(False)
+        self.props.set_editable(False)
+        return True
+
+    def toggle_run(self) -> None:
+        if self.running:
+            self.running = False
+        elif self._start():
+            self.running = True
+        self.run_action.setText("❚❚ Pause" if self.running else "▶ Run")
+
+    def step_once(self) -> None:
+        if self._start():
+            self.running = False
+            self.run_action.setText("▶ Run")
+            self._advance()
+
+    def reset_sim(self) -> None:
+        self.running = False
+        self.run_action.setText("▶ Run")
+        self.sim = None
+        self.viewport.set_simulation(None)
+        self.viewport.set_selection(self.selected)
+        for a in self.edit_actions:
+            a.setEnabled(True)
+        self.props.set_editable(True)
+        self._update_readout()
+        self.time_label.setText("t = 0.000 s   (editing)")
+
+    def fire_impulse(self, load_id: str) -> None:
+        if self.sim is None:
+            self.statusBar().showMessage("Start the simulation first, then fire the impulse.")
+            return
+        self.sim.fire_impulse(load_id)
+
+    def _tick(self) -> None:
+        if self.running:
+            self._advance()
+
+    def _advance(self) -> None:
+        sim = self.sim
+        steps = max(1, round(self.speed.value() / FPS / sim.model.opt.timestep))
+        start = time.perf_counter()
+        try:
+            sim.step(steps)
+        except Exception as exc:  # noqa: BLE001 - e.g. a load expression failing at some t
+            self.running = False
+            self.run_action.setText("▶ Run")
+            QMessageBox.warning(self, "Simulation stopped", str(exc))
+            return
+        if not np.all(np.isfinite(sim.data.qpos)):
+            self.running = False
+            self.run_action.setText("▶ Run")
+            QMessageBox.warning(self, "Simulation became unstable",
+                                "Positions are no longer finite. Try a smaller time step, "
+                                "a lower motor gain or softer springs.")
+            return
+        self.recorder.add(sim.sample())
+        self.viewport.update_poses(render=True)
+        self._tick_count += 1
+        if self._tick_count % 6 == 0 or not self.running:
+            self.plots.update_data(self.recorder)
+        self._update_readout()
+        slow = (time.perf_counter() - start) * FPS > 1
+        self.time_label.setText(
+            f"t = {sim.time:.3f} s   {'running' if self.running else 'paused'}"
+            f"{'  (slower than real time)' if slow and self.running else ''}"
+        )
+
+    def _update_readout(self) -> None:
+        sim, item = self.sim, self.scene.item(self.selected) if self.selected else None
+        if sim is None or item is None:
+            self.props.set_readout("")
+            return
+        lines = []
+        if isinstance(item, Body):
+            pos, rot = sim.body_pose(item.id)
+            vel = sim._velocity(item.id)
+            lines += [
+                f"position  {fmt(pos)} m",
+                f"rotation  {fmt(matrix_to_euler_xyz(rot), 1)} °",
+                f"velocity  {fmt(vel[3:])} m/s   |v| {np.linalg.norm(vel[3:]):.3f}",
+                f"ang. vel  {fmt(vel[:3])} rad/s",
+            ]
+        elif isinstance(item, Load):
+            arrows = {lid: vec for lid, _, vec in sim.load_arrows()}
+            vec = arrows.get(item.id, np.zeros(3))
+            lines.append(f"value     {fmt(vec)}   |{np.linalg.norm(vec):.3f}|")
+        else:
+            r = sim.readouts().get(item.id)
+            if r is None:
+                lines.append("Not simulated (both ends fixed).")
+            elif item.kind in ("pin", "weld"):
+                lines += [
+                    f"force on {self.scene.body_name(r.on_body)}:",
+                    f"  F  {fmt(r.force)} N   |F| {np.linalg.norm(r.force):.3f}",
+                    f"  M  {fmt(r.torque)} N·m   |M| {np.linalg.norm(r.torque):.3f}",
+                ]
+                if item.kind == "pin" and item.motor != "none":
+                    lines.append(f"motor  {r.motor_torque:.3f} N·m at {r.motor_speed:.3f} rad/s")
+            else:
+                lines += [f"tension  {r.tension:.3f} N", f"length   {r.length:.4f} m"]
+        self.props.set_readout("\n".join(lines))
+
+    # ------------------------------------------------------------------ files
+
+    def _confirm_discard(self) -> bool:
+        if not self.dirty:
+            return True
+        answer = QMessageBox.question(
+            self, "Unsaved changes", "Discard unsaved changes to this scene?",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+        )
+        return answer == QMessageBox.StandardButton.Discard
+
+    def _load_scene(self, scene: Scene, path: Path | None) -> None:
+        self.reset_sim()
+        self.scene, self.path, self.dirty, self.selected = scene, path, False, ""
+        self._undo.clear()
+        self._redo.clear()
+        self._snapshot = scene.to_dict()
+        self.recorder = None
+        self.plots.update_data(None)
+        self._refresh_all()
+        self.viewport.reset_camera()
+        self._update_title()
+
+    def new_scene(self) -> None:
+        if self._confirm_discard():
+            self._load_scene(Scene(), None)
+
+    def open_dialog(self) -> None:
+        if not self._confirm_discard():
+            return
+        start = str(self.path.parent if self.path else EXAMPLES)
+        name, _ = QFileDialog.getOpenFileName(self, "Open scene", start, "Scenes (*.json)")
+        if name:
+            self.dirty = False
+            self.open_path(Path(name))
+
+    def open_path(self, path: Path) -> None:
+        if not self._confirm_discard():
+            return
+        try:
+            scene = Scene.load(path)
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Cannot open scene", f"{path}:\n{exc}")
+            return
+        # examples open as untitled copies so they are not overwritten by accident
+        self._load_scene(scene, None if path.parent == EXAMPLES else path)
+        self.statusBar().showMessage(f"Opened {path.name}")
+
+    def save(self) -> bool:
+        if self.path is None:
+            return self.save_as()
+        self.scene.save(self.path)
+        self.dirty = False
+        self._update_title()
+        self.statusBar().showMessage(f"Saved {self.path}")
+        return True
+
+    def save_as(self) -> bool:
+        name, _ = QFileDialog.getSaveFileName(self, "Save scene", "scene.json", "Scenes (*.json)")
+        if not name:
+            return False
+        self.path = Path(name)
+        return self.save()
+
+    def export_csv(self) -> None:
+        if not self.recorder or not self.recorder.rows:
+            QMessageBox.information(self, "Nothing recorded", "Run the simulation first.")
+            return
+        name, _ = QFileDialog.getSaveFileName(self, "Export CSV", "results.csv", "CSV (*.csv)")
+        if name:
+            self.recorder.save_csv(name)
+            self.statusBar().showMessage(f"Wrote {len(self.recorder.rows)} rows to {name}")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._wrap_toolbars()
+
+    def _wrap_toolbars(self) -> None:
+        """Put the Simulate toolbar on its own row when both do not fit on one."""
+        need = self.build_bar.sizeHint().width() + self.sim_bar.sizeHint().width() + 24
+        wrap = need > self.width()
+        if wrap != self._bars_wrapped:
+            self._bars_wrapped = wrap
+            if wrap:
+                self.insertToolBarBreak(self.sim_bar)
+            else:
+                self.removeToolBarBreak(self.sim_bar)
+
+    def _update_title(self) -> None:
+        name = self.path.name if self.path else "Untitled"
+        self.setWindowTitle(f"{name}{' *' if self.dirty else ''} — Physics Sim")
+
+    def closeEvent(self, event) -> None:
+        if self._confirm_discard():
+            self.viewport.plotter.close()
+            event.accept()
+        else:
+            event.ignore()
+
+
+def fmt(values, digits: int = 3) -> str:
+    return "(" + ", ".join(f"{v:+.{digits}f}" for v in values) + ")"
+
+
+def run(argv: list[str] | None = None) -> int:
+    argv = sys.argv if argv is None else argv
+    app = QApplication.instance() or QApplication(argv)
+    app.setApplicationName("Physics Sim")
+    win = MainWindow(argv[1] if len(argv) > 1 else None)
+    win.show()
+    return app.exec()

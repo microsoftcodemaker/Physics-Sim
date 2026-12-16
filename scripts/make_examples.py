@@ -1,0 +1,121 @@
+"""Regenerate the scenes in examples/.  Run: python scripts/make_examples.py"""
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+from physics_sim.scene import Body, Scene
+
+OUT = Path(__file__).resolve().parents[1] / "examples"
+
+
+def bar_between(scene: Scene, name: str, p0, p1, mass=1.0, y=0.0, thick=0.04) -> Body:
+    """A thin box lying in the x-z plane from p0 to p1 (given as (x, z))."""
+    (x0, z0), (x1, z1) = p0, p1
+    length = math.hypot(x1 - x0, z1 - z0)
+    b = scene.add_body("box", position=[(x0 + x1) / 2, y, (z0 + z1) / 2], mass=mass)
+    b.name = name
+    b.size = [length, thick, thick]
+    b.rotation = [0.0, math.degrees(math.atan2(-(z1 - z0), x1 - x0)), 0.0]
+    return b
+
+
+def pendulums() -> Scene:
+    s = Scene()
+    bar = bar_between(s, "Bar", (0, 1.6), (0, 0.6), mass=2.0)
+    s.add_attachment("pin", body_a=bar.id, point_a=[0.5, 0, 0], axis=[0, 1, 0]).name = "Pivot"
+    bob = s.add_body("sphere", position=[0.8, 0, 0.8], mass=1.0)
+    bob.name = "Bob"
+    s.add_attachment("rope", body_a=None, point_a=[0.8, 0, 1.6], body_b=bob.id).name = "Rope"
+    kick = s.add_load("impulse", bar.id, point=[-0.5, 0, 0], direction=[1, 0, 0],
+                      magnitude="4", fire_time=0.2)
+    kick.name = "Kick"
+    s.add_load("impulse", bob.id, direction=[1, 0, 0], magnitude="2", fire_time=0.2).name = "Push"
+    return s
+
+
+def spring_mass() -> Scene:
+    s = Scene()
+    s.settings.ground = True
+    block = s.add_body("box", position=[0, 0, 0.8], mass=2.0)
+    block.name = "Block"
+    sp = s.add_attachment("spring", body_a=None, point_a=[0, 0, 1.8], body_b=block.id,
+                          point_b=[0, 0, 0.1], stiffness=200.0, damping=2.0, rest_length=0.7)
+    sp.name = "Spring"
+    # driven near the natural frequency sqrt(k/m) = 10 rad/s
+    f = s.add_load("force", block.id, direction=[0, 0, 1], magnitude="5*sin(9.5*t)")
+    f.name = "Shaker"
+    return s
+
+
+def cantilever() -> Scene:
+    s = Scene()
+    wall = s.add_body("box", position=[0, 0, 0.75], fixed=True)
+    wall.name = "Wall"
+    wall.size = [0.2, 0.6, 1.5]
+    wall.color = "#9AA3AD"
+    beam = s.add_body("box", position=[0.85, 0, 1.2], mass=5.0)
+    beam.name = "Beam"
+    beam.size = [1.5, 0.1, 0.1]
+    s.add_attachment("weld", body_a=wall.id, point_a=[0.1, 0, 0.45], body_b=beam.id).name = "Root"
+    tip = s.add_load("force", beam.id, point=[0.75, 0, 0], direction=[0, 0, -1],
+                     magnitude="100*min(t, 1)")
+    tip.name = "Tip load"
+    return s
+
+
+def motor_crane() -> Scene:
+    s = Scene()
+    post = s.add_body("cylinder", position=[0, 0, 0.75], fixed=True)
+    post.name = "Post"
+    post.size = [0.06, 1.5, 0]
+    post.color = "#9AA3AD"
+    arm = s.add_body("box", position=[0.5, 0, 1.55], mass=2.0)
+    arm.name = "Arm"
+    arm.size = [1.0, 0.08, 0.08]
+    s.add_attachment("pin", body_a=post.id, point_a=[0, 0, 0.8], body_b=arm.id, axis=[0, 0, 1],
+                     motor="speed", motor_speed=2.0, motor_torque=30.0, motor_gain=20.0
+                     ).name = "Slew motor"
+    ball = s.add_body("sphere", position=[0.95, 0, 0.95], mass=1.0)
+    ball.name = "Load"
+    ball.size[0] = 0.08
+    s.add_attachment("rope", body_a=arm.id, point_a=[0.45, 0, -0.04], body_b=ball.id,
+                     point_b=[0, 0, 0.08]).name = "Hoist rope"
+    return s
+
+
+def four_bar() -> Scene:
+    s = Scene()
+    o2, o4 = np.array([0.0, 1.0]), np.array([1.0, 1.0])
+    crank, coupler, rocker = 0.3, 1.0, 0.8
+    a = o2 + [0.0, crank]
+    # B: intersection of |B - A| = coupler and |B - O4| = rocker, upper solution
+    d = np.linalg.norm(o4 - a)
+    along = (coupler**2 - rocker**2 + d**2) / (2 * d)
+    h = math.sqrt(coupler**2 - along**2)
+    u = (o4 - a) / d
+    b = a + along * u + h * np.array([-u[1], u[0]])
+    c = bar_between(s, "Crank", o2, a, y=0.0)
+    cp = bar_between(s, "Coupler", a, b, y=0.05)
+    r = bar_between(s, "Rocker", o4, b, y=0.0)
+    half = lambda bar: [bar.size[0] / 2, 0, 0]
+    neg = lambda bar: [-bar.size[0] / 2, 0, 0]
+    s.add_attachment("pin", body_a=c.id, point_a=neg(c), axis=[0, 1, 0], motor="speed",
+                     motor_speed=3.0, motor_torque=40.0, motor_gain=10.0).name = "Drive"
+    pin_a = s.add_attachment("pin", body_a=c.id, point_a=half(c), body_b=cp.id, axis=[0, 1, 0])
+    pin_a.name = "Joint A"
+    s.add_attachment("pin", body_a=r.id, point_a=half(r), body_b=cp.id, axis=[0, 1, 0]).name = "Joint B"
+    s.add_attachment("pin", body_a=r.id, point_a=neg(r), axis=[0, 1, 0]).name = "Rocker pivot"
+    return s
+
+
+def main() -> None:
+    OUT.mkdir(exist_ok=True)
+    for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar):
+        fn().save(OUT / f"{fn.__name__}.json")
+        print("wrote", fn.__name__)
+
+
+if __name__ == "__main__":
+    main()

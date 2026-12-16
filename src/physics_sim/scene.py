@@ -1,0 +1,290 @@
+"""Scene model: bodies, attachments and loads, independent of the physics engine.
+
+Units are SI throughout (m, kg, s, N, N·m, N·s). The world is z-up.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import uuid
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+import numpy as np
+
+SHAPES = ("box", "cylinder", "sphere")
+ATTACHMENT_KINDS = ("pin", "weld", "spring", "rope", "rod")
+TWO_POINT_KINDS = ("spring", "rope", "rod")
+LOAD_KINDS = ("force", "torque", "impulse")
+MOTOR_MODES = ("none", "speed", "torque")
+LOAD_FRAMES = ("world", "body")
+
+DEFAULT_COLORS = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#9D755D"]
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+# --------------------------------------------------------------------------- data
+
+
+@dataclass
+class Body:
+    """A rigid primitive.
+
+    ``size`` depends on ``shape``:
+      box      -> [length x, width y, height z] (full lengths)
+      cylinder -> [radius, length, unused]       (axis along local z)
+      sphere   -> [radius, unused, unused]
+    ``rotation`` is intrinsic x-y-z Euler angles in degrees.
+    """
+
+    name: str
+    shape: str = "box"
+    size: list[float] = field(default_factory=lambda: [0.2, 0.2, 0.2])
+    position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.1])
+    rotation: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    mass: float = 1.0
+    fixed: bool = False
+    friction: float = 0.8
+    color: str = "#4C78A8"
+    id: str = field(default_factory=new_id)
+
+    def matrix(self) -> np.ndarray:
+        return euler_xyz_to_matrix(self.rotation)
+
+    def to_world(self, local: list[float] | np.ndarray) -> np.ndarray:
+        return np.asarray(self.position, float) + self.matrix() @ np.asarray(local, float)
+
+    def to_local(self, world: list[float] | np.ndarray) -> np.ndarray:
+        return self.matrix().T @ (np.asarray(world, float) - np.asarray(self.position, float))
+
+    def half_height(self) -> float:
+        """Half the extent along world z (for resting a body on the ground)."""
+        r = self.matrix()
+        if self.shape == "sphere":
+            return self.size[0]
+        if self.shape == "box":
+            half = np.asarray(self.size, float) / 2
+            return float(np.abs(r[2, :]) @ half)
+        radius, length = self.size[0], self.size[1]
+        axis_z = abs(r[2, 2])
+        return float(length / 2 * axis_z + radius * math.sqrt(max(0.0, 1 - axis_z**2)))
+
+
+@dataclass
+class Attachment:
+    """A connection between two bodies, or a body and the ground (``None``).
+
+    ``point_a`` is in body A's frame (world frame if A is the ground), likewise
+    ``point_b``. Pins and welds act at ``point_a``; springs, ropes and rods run
+    from ``point_a`` to ``point_b``.
+
+    A negative ``rest_length`` (spring) or ``length`` (rope, rod) means "use
+    the distance between the points when the simulation starts".
+    """
+
+    name: str
+    kind: str = "pin"
+    body_a: str | None = None
+    body_b: str | None = None
+    point_a: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    point_b: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    axis: list[float] = field(default_factory=lambda: [0.0, 1.0, 0.0])
+    stiffness: float = 500.0
+    damping: float = 5.0
+    rest_length: float = -1.0
+    length: float = -1.0
+    motor: str = "none"
+    motor_speed: float = 1.0
+    motor_torque: float = 10.0
+    motor_gain: float = 5.0
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
+class Load:
+    """A load on one body.
+
+    ``magnitude`` is an expression in ``t`` (seconds), e.g. ``"50"`` or
+    ``"100*sin(2*pi*t)"``. Units: N (force), N·m (torque), N·s (impulse).
+    ``direction`` is normalised when applied. With ``frame == "body"`` the
+    direction turns with the body. An impulse fires once at ``fire_time``
+    (never automatically if negative) and can also be fired by hand.
+    """
+
+    name: str
+    kind: str = "force"
+    body: str = ""
+    point: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    direction: list[float] = field(default_factory=lambda: [1.0, 0.0, 0.0])
+    magnitude: str = "10"
+    frame: str = "world"
+    fire_time: float = -1.0
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
+class Settings:
+    gravity: list[float] = field(default_factory=lambda: [0.0, 0.0, -9.81])
+    linear_drag: float = 0.0  # N·s/m, applied to every moving body
+    angular_drag: float = 0.0  # N·m·s/rad
+    timestep: float = 0.001
+    ground: bool = True
+    ground_friction: float = 0.8
+    grid: float = 0.1  # snap spacing in m; 0 turns snapping off
+    arrow_scale: float = 0.0  # m of arrow per N (or N·m); 0 scales arrows to fit the view
+
+
+@dataclass
+class Scene:
+    bodies: list[Body] = field(default_factory=list)
+    attachments: list[Attachment] = field(default_factory=list)
+    loads: list[Load] = field(default_factory=list)
+    settings: Settings = field(default_factory=Settings)
+
+    # ---- lookup
+
+    def body(self, body_id: str | None) -> Body | None:
+        if body_id is None:
+            return None
+        return next((b for b in self.bodies if b.id == body_id), None)
+
+    def item(self, item_id: str) -> Body | Attachment | Load | None:
+        for group in (self.bodies, self.attachments, self.loads):
+            for it in group:
+                if it.id == item_id:
+                    return it
+        return None
+
+    def body_name(self, body_id: str | None) -> str:
+        b = self.body(body_id)
+        return b.name if b else "Ground"
+
+    def unique_name(self, prefix: str) -> str:
+        taken = {it.name for it in (*self.bodies, *self.attachments, *self.loads)}
+        n = 1
+        while f"{prefix}{n}" in taken:
+            n += 1
+        return f"{prefix}{n}"
+
+    # ---- edits
+
+    def add_body(self, shape: str, position: list[float] | None = None, **kw) -> Body:
+        sizes = {"box": [0.2, 0.2, 0.2], "cylinder": [0.1, 0.3, 0.0], "sphere": [0.1, 0.0, 0.0]}
+        b = Body(
+            name=self.unique_name(shape.capitalize()),
+            shape=shape,
+            size=list(sizes[shape]),
+            color=DEFAULT_COLORS[len(self.bodies) % len(DEFAULT_COLORS)],
+            **kw,
+        )
+        if position is None:
+            b.position = [0.0, 0.0, b.half_height()]
+        else:
+            b.position = list(position)
+        self.bodies.append(b)
+        return b
+
+    def add_attachment(self, kind: str, **kw) -> Attachment:
+        a = Attachment(name=self.unique_name(kind.capitalize()), kind=kind, **kw)
+        self.attachments.append(a)
+        return a
+
+    def add_load(self, kind: str, body: str, **kw) -> Load:
+        defaults = {"force": "10", "torque": "1", "impulse": "1"}
+        kw.setdefault("magnitude", defaults[kind])
+        ld = Load(name=self.unique_name(kind.capitalize()), kind=kind, body=body, **kw)
+        self.loads.append(ld)
+        return ld
+
+    def remove(self, item_id: str) -> None:
+        """Remove an item; removing a body also removes what refers to it."""
+        self.bodies = [b for b in self.bodies if b.id != item_id]
+        self.attachments = [
+            a
+            for a in self.attachments
+            if a.id != item_id and item_id not in (a.body_a, a.body_b)
+        ]
+        self.loads = [ld for ld in self.loads if ld.id != item_id and ld.body != item_id]
+
+    def world_point(self, body_id: str | None, local: list[float]) -> np.ndarray:
+        b = self.body(body_id)
+        return b.to_world(local) if b else np.asarray(local, float)
+
+    # ---- persistence
+
+    def to_dict(self) -> dict:
+        return {"format": "physics-sim", "version": 1, **asdict(self)}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Scene:
+        def build(klass, d):
+            names = {f.name for f in fields(klass)}
+            return klass(**{k: v for k, v in d.items() if k in names})
+
+        return cls(
+            bodies=[build(Body, d) for d in data.get("bodies", [])],
+            attachments=[build(Attachment, d) for d in data.get("attachments", [])],
+            loads=[build(Load, d) for d in data.get("loads", [])],
+            settings=build(Settings, data.get("settings", {})),
+        )
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> Scene:
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def copy(self) -> Scene:
+        return Scene.from_dict(json.loads(json.dumps(self.to_dict())))
+
+
+# ----------------------------------------------------------------------- geometry
+
+
+def euler_xyz_to_matrix(deg: list[float]) -> np.ndarray:
+    """Intrinsic x-y-z rotation (degrees) to a 3x3 matrix."""
+    ax, ay, az = (math.radians(v) for v in deg)
+    cx, sx, cy, sy, cz, sz = (
+        math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay), math.cos(az), math.sin(az)
+    )
+    rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return rx @ ry @ rz
+
+
+def matrix_to_quat(r: np.ndarray) -> np.ndarray:
+    """3x3 rotation matrix to unit quaternion (w, x, y, z)."""
+    tr = np.trace(r)
+    if tr > 0:
+        s = math.sqrt(tr + 1.0) * 2
+        q = [0.25 * s, (r[2, 1] - r[1, 2]) / s, (r[0, 2] - r[2, 0]) / s, (r[1, 0] - r[0, 1]) / s]
+    elif r[0, 0] > r[1, 1] and r[0, 0] > r[2, 2]:
+        s = math.sqrt(1.0 + r[0, 0] - r[1, 1] - r[2, 2]) * 2
+        q = [(r[2, 1] - r[1, 2]) / s, 0.25 * s, (r[0, 1] + r[1, 0]) / s, (r[0, 2] + r[2, 0]) / s]
+    elif r[1, 1] > r[2, 2]:
+        s = math.sqrt(1.0 + r[1, 1] - r[0, 0] - r[2, 2]) * 2
+        q = [(r[0, 2] - r[2, 0]) / s, (r[0, 1] + r[1, 0]) / s, 0.25 * s, (r[1, 2] + r[2, 1]) / s]
+    else:
+        s = math.sqrt(1.0 + r[2, 2] - r[0, 0] - r[1, 1]) * 2
+        q = [(r[1, 0] - r[0, 1]) / s, (r[0, 2] + r[2, 0]) / s, (r[1, 2] + r[2, 1]) / s, 0.25 * s]
+    q = np.asarray(q)
+    return q / np.linalg.norm(q)
+
+
+def matrix_to_euler_xyz(r: np.ndarray) -> list[float]:
+    """Inverse of :func:`euler_xyz_to_matrix` (degrees)."""
+    sy = max(-1.0, min(1.0, r[0, 2]))
+    ay = math.asin(sy)
+    if abs(sy) < 0.999999:
+        ax = math.atan2(-r[1, 2], r[2, 2])
+        az = math.atan2(-r[0, 1], r[0, 0])
+    else:
+        ax = math.atan2(r[2, 1], r[1, 1])
+        az = 0.0
+    return [math.degrees(ax), math.degrees(ay), math.degrees(az)]

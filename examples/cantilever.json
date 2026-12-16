@@ -1,0 +1,121 @@
+{
+  "format": "physics-sim",
+  "version": 1,
+  "bodies": [
+    {
+      "name": "Wall",
+      "shape": "box",
+      "size": [
+        0.2,
+        0.6,
+        1.5
+      ],
+      "position": [
+        0,
+        0,
+        0.75
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 1.0,
+      "fixed": true,
+      "friction": 0.8,
+      "color": "#9AA3AD",
+      "id": "984e38ca"
+    },
+    {
+      "name": "Beam",
+      "shape": "box",
+      "size": [
+        1.5,
+        0.1,
+        0.1
+      ],
+      "position": [
+        0.85,
+        0,
+        1.2
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 5.0,
+      "fixed": false,
+      "friction": 0.8,
+      "color": "#F58518",
+      "id": "b28c6a67"
+    }
+  ],
+  "attachments": [
+    {
+      "name": "Root",
+      "kind": "weld",
+      "body_a": "984e38ca",
+      "body_b": "b28c6a67",
+      "point_a": [
+        0.1,
+        0,
+        0.45
+      ],
+      "point_b": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "stiffness": 500.0,
+      "damping": 5.0,
+      "rest_length": -1.0,
+      "length": -1.0,
+      "motor": "none",
+      "motor_speed": 1.0,
+      "motor_torque": 10.0,
+      "motor_gain": 5.0,
+      "id": "be05ef95"
+    }
+  ],
+  "loads": [
+    {
+      "name": "Tip load",
+      "kind": "force",
+      "body": "b28c6a67",
+      "point": [
+        0.75,
+        0,
+        0
+      ],
+      "direction": [
+        0,
+        0,
+        -1
+      ],
+      "magnitude": "100*min(t, 1)",
+      "frame": "world",
+      "fire_time": -1.0,
+      "id": "db6839fb"
+    }
+  ],
+  "settings": {
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "linear_drag": 0.0,
+    "angular_drag": 0.0,
+    "timestep": 0.001,
+    "ground": true,
+    "ground_friction": 0.8,
+    "grid": 0.1,
+    "arrow_scale": 0.0
+  }
+}
