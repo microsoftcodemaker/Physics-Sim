@@ -24,7 +24,9 @@
       "fixed": true,
       "friction": 0.8,
       "color": "#9AA3AD",
-      "id": "984e38ca"
+      "auto_drag": true,
+      "drag_coefficient": 1.0,
+      "id": "da516ba5"
     },
     {
       "name": "Beam",
@@ -48,15 +50,17 @@
       "fixed": false,
       "friction": 0.8,
       "color": "#F58518",
-      "id": "b28c6a67"
+      "auto_drag": true,
+      "drag_coefficient": 1.0,
+      "id": "1cffc31f"
     }
   ],
   "attachments": [
     {
       "name": "Root",
       "kind": "weld",
-      "body_a": "984e38ca",
-      "body_b": "b28c6a67",
+      "body_a": "da516ba5",
+      "body_b": "1cffc31f",
       "point_a": [
         0.1,
         0,
@@ -80,14 +84,17 @@
       "motor_speed": 1.0,
       "motor_torque": 10.0,
       "motor_gain": 5.0,
-      "id": "be05ef95"
+      "motor_angle": 0.0,
+      "servo_stiffness": 50.0,
+      "servo_damping": 5.0,
+      "id": "74f00b51"
     }
   ],
   "loads": [
     {
       "name": "Tip load",
       "kind": "force",
-      "body": "b28c6a67",
+      "body": "1cffc31f",
       "point": [
         0.75,
         0,
@@ -101,19 +108,28 @@
       "magnitude": "100*min(t, 1)",
       "frame": "world",
       "fire_time": -1.0,
-      "id": "db6839fb"
+      "source": "expression",
+      "table": [],
+      "table_name": "",
+      "interpolation": "linear",
+      "repeat": false,
+      "table_scale": 1.0,
+      "id": "4f733f63"
     }
   ],
+  "variables": [],
   "settings": {
     "gravity": [
       0.0,
       0.0,
       -9.81
     ],
+    "air_density": 1.225,
     "linear_drag": 0.0,
     "angular_drag": 0.0,
     "timestep": 0.001,
     "ground": true,
+    "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
     "arrow_scale": 0.0

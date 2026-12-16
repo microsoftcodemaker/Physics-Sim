@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from physics_sim.expressions import FormulaError, fixed_value, is_formula
+from physics_sim.freedom import analyse
 from physics_sim.profiles import INTERPOLATIONS, PRESETS, TableError, check_table
 from physics_sim.scene import (
     LOAD_FRAMES,
@@ -42,7 +44,7 @@ from physics_sim.scene import (
     Settings,
     shape_drag,
 )
-from physics_sim.simulation import LoadSignal, SceneError
+from physics_sim.simulation import SceneError, ScenePreview
 from physics_sim.table_dialog import CURVE_COLORS, TableDialog, preview_curves
 
 # ------------------------------------------------------------------- scene tree
@@ -98,6 +100,20 @@ class SceneTree(QTreeWidget):
 
 
 # -------------------------------------------------------------- property editor
+
+
+ERROR_STYLE = "color: #E45756;"
+FORMULA_TIP = ("A formula, worked out every step: e.g. 20*(target - Arm.angle), "
+               "0.5 + 0.2*sin(t) or ramp(t, 1, 3). Use variables by name and readings such "
+               "as Box1.vx; Insert reading (in Variables) adds one where the cursor is.")
+
+
+def formula_edit(text: str = "") -> QLineEdit:
+    """A line edit for a formula; Insert reading in the Variables panel types into it."""
+    w = QLineEdit(text)
+    w.setProperty("formula", True)
+    w.setToolTip(FORMULA_TIP)
+    return w
 
 
 def _spin(value: float, lo=-1e6, hi=1e6, decimals=4, step=0.01, suffix="") -> QDoubleSpinBox:
@@ -244,6 +260,96 @@ class PropertyEditor(QWidget):
 
         self._refreshers.append(refresh)
 
+    def _number(self, obj, attr, label, structural=False, check=None, **kw):
+        """A number, or (after pressing ƒ) a formula worked out every step."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        value = getattr(obj, attr)
+        fixed = fixed_value(value)
+        spin = _spin(fixed if fixed is not None else 0.0, **kw)
+        edit = formula_edit(value if is_formula(value) else "")
+        toggle = QToolButton()
+        toggle.setText("ƒ")
+        toggle.setCheckable(True)
+        toggle.setChecked(is_formula(value))
+        toggle.setToolTip("Follow a formula instead of a fixed number")
+        lay.addWidget(spin, 1)
+        lay.addWidget(edit, 1)
+        lay.addWidget(toggle)
+        message = QLabel()
+        message.setWordWrap(True)
+        message.setMinimumWidth(10)
+        message.setStyleSheet(ERROR_STYLE)
+
+        def validate():
+            message.hide()
+            text = getattr(obj, attr)
+            if not is_formula(text):
+                return
+            try:
+                ScenePreview(self.scene).value(text, label)
+            except (FormulaError, SceneError) as exc:
+                message.setText(str(exc))
+                message.show()
+
+        def show():
+            formula = toggle.isChecked()
+            spin.setVisible(not formula)
+            edit.setVisible(formula)
+            validate()
+
+        def commit_number(v):
+            setattr(obj, attr, float(v))
+            self._emit(structural)
+
+        def commit_formula():
+            text = edit.text().strip()
+            if not text or text == getattr(obj, attr):
+                return
+            setattr(obj, attr, float(text) if fixed_value(text) is not None and
+                    not is_formula(text) else text)
+            validate()
+            self._emit(structural)
+            if check:
+                check()
+
+        def switch(on):
+            if on:
+                edit.setText(edit.text() or f"{spin.value():g}")
+                edit.setFocus()
+                edit.selectAll()
+            else:
+                setattr(obj, attr, float(spin.value()))
+                self._emit(structural)
+            show()
+            if check:
+                check()
+
+        spin.valueChanged.connect(commit_number)
+        edit.editingFinished.connect(commit_formula)
+        toggle.toggled.connect(switch)
+        self.form.addRow(label, row)
+        self.form.addRow(message)
+        show()
+
+        def refresh():
+            v = getattr(obj, attr)
+            if not is_formula(v):
+                spin.blockSignals(True)
+                spin.setValue(float(v))
+                spin.blockSignals(False)
+
+        self._refreshers.append(refresh)
+
+    def _freedom(self):
+        """The scene's freedom analysis, or None when the scene cannot be built."""
+        try:
+            return analyse(self.scene)
+        except (SceneError, ValueError):
+            return None
+
     def _vec(self, obj, attr, label, structural=False, names="xyz", **kw):
         row = QWidget()
         lay = QHBoxLayout(row)
@@ -359,6 +465,16 @@ class PropertyEditor(QWidget):
         self._vec(b, "rotation", "Rotation (°)", lo=-360, hi=360, decimals=1, step=5)
         self._float(b, "mass", "Mass", lo=1e-6, step=0.1, suffix="kg")
         self._bool(b, "fixed", "Fixed in place")
+        free = self._freedom()
+        if free is not None and b.id in free.bodies:
+            can = QLabel(free.bodies[b.id].summary())
+            can.setWordWrap(True)
+            can.setMinimumWidth(10)
+            can.setToolTip("Independent ways this body can move, given what holds it exactly "
+                           "(pins, welds, rods). Ropes and springs don't count: they only "
+                           "pull or push. Drives (speed or angle motors, rods of changing "
+                           "length) may only use ways that are left.")
+            self.form.addRow("Can move", can)
         self._float(b, "friction", "Friction μ", lo=0, hi=10, step=0.05)
         self._drag(b)
         self._color(b, "color", "Colour")
@@ -448,28 +564,79 @@ class PropertyEditor(QWidget):
         else:
             self._note(f"The {a.kind} acts at the point on A (in A's frame, or the world "
                        "frame if A is the ground).")
+        free = self._freedom()
+        conflict = free.conflicts.get(a.id) if free else None
         if a.kind == "pin":
             self._vec(a, "axis", "Hinge axis", decimals=3, step=0.1)
             self._note("Axis in world axes at the start of the run.")
-            self._choice(a, "motor", "Motor", MOTOR_MODES)
+            self._motor_choice(a, free)
             if a.motor == "speed":
-                self._float(a, "motor_speed", "Target speed", step=0.1, suffix="rad/s")
-                self._float(a, "motor_torque", "Max torque", lo=0, suffix="N·m")
+                self._number(a, "motor_speed", "Target speed", step=0.1, suffix="rad/s")
+                self._number(a, "motor_torque", "Max torque", lo=0, suffix="N·m")
                 self._float(a, "motor_gain", "Gain", lo=0, step=0.5, suffix="N·m·s/rad")
                 self._note("Motor torque = gain × (target − speed), capped at max torque. "
                            "Too high a gain on a light body makes it unstable.")
+            elif a.motor == "angle":
+                self._number(a, "motor_angle", "Target angle", lo=-1e5, hi=1e5, decimals=2,
+                             step=5, suffix="°")
+                self._number(a, "motor_torque", "Max torque", lo=0, suffix="N·m")
+                self._float(a, "servo_stiffness", "Stiffness", lo=0, step=5, suffix="N·m/rad")
+                self._float(a, "servo_damping", "Damping", lo=0, step=0.5, suffix="N·m·s/rad")
+                self._note("A servo: torque = stiffness × (target − angle) − damping × speed, "
+                           "capped at max torque. The angle counts from where the run starts, "
+                           "positive turning right-handed about the axis.")
             elif a.motor == "torque":
-                self._float(a, "motor_torque", "Torque", suffix="N·m")
+                self._number(a, "motor_torque", "Torque", suffix="N·m")
         elif a.kind == "spring":
             self._float(a, "stiffness", "Stiffness", lo=0, step=10, suffix="N/m")
             self._float(a, "damping", "Damping", lo=0, step=1, suffix="N·s/m")
-            self._float(a, "rest_length", "Rest length", lo=-1, suffix="m")
-            self._note("Rest length −1 uses the distance at the start of the run.")
+            self._number(a, "rest_length", "Rest length", lo=-1, suffix="m")
+            self._note("Rest length −1 uses the distance at the start of the run. A formula "
+                       f"can use {a.name.replace(' ', '_')}.L0, that distance.")
         elif a.kind in ("rope", "rod"):
-            self._float(a, "length", "Length", lo=-1, suffix="m")
+            recheck = (lambda: QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))) \
+                if a.kind == "rod" else None
+            self._number(a, "length", "Length", lo=-1, suffix="m", check=recheck)
             if a.kind == "rope":
                 self._float(a, "damping", "Damping", lo=0, step=1, suffix="N·s/m")
-            self._note("Length −1 uses the distance at the start of the run.")
+            self._note("Length −1 uses the distance at the start of the run. Press ƒ to let "
+                       "it follow a formula" + (" (a winch)" if a.kind == "rope" else
+                       " (a linear actuator)") + f", e.g. {a.name.replace(' ', '_')}.L0 - "
+                       "0.1*t.")
+        if conflict:
+            warn = QLabel(conflict)
+            warn.setWordWrap(True)
+            warn.setMinimumWidth(10)
+            warn.setStyleSheet(ERROR_STYLE)
+            self.form.addRow(warn)
+
+    def _motor_choice(self, a: Attachment, free) -> None:
+        """Motor modes; speed and angle are greyed out when something else holds the turn."""
+        w = QComboBox()
+        w.addItems(list(MOTOR_MODES))
+        w.setCurrentText(a.motor)
+        why = free.drivable.get(a.id) if free else None
+        if why and a.motor not in ("speed", "angle"):
+            model = w.model()
+            for mode in ("speed", "angle"):
+                item = model.item(w.findText(mode))
+                item.setEnabled(False)
+                item.setToolTip(why)
+            w.setToolTip(f"Speed and angle modes are off: {why} Torque mode always works: "
+                         "it pushes, it doesn't insist.")
+        else:
+            w.setToolTip("none, speed (holds a speed), torque (a set torque), angle (a "
+                         "servo that holds an angle)")
+
+        def commit(text):
+            a.motor = text
+            self._emit(True)
+            QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+        w.currentTextChanged.connect(commit)
+        self.form.addRow("Motor", w)
+        if why and a.motor not in ("speed", "angle"):
+            self._note(f"Speed and angle modes are unavailable. {why}")
 
     def _build_load(self, ld: Load):
         self._str(ld, "name", "Name")
@@ -499,10 +666,11 @@ class PropertyEditor(QWidget):
         else:
             self._preview(ld, units)
         if not ld.uses_table():
-            self._note("Magnitude is an expression in t (seconds) using math functions and "
+            self._note("Magnitude is a formula in t (seconds) using math functions and "
                        "step(t, t0), ramp(t, t0, t1), smoothstep(t, t0, t1), "
                        "pulse(t, t0, width), square(t, period), triangle(t, period). "
-                       "Shapes ▾ fills in common ones.")
+                       "Shapes ▾ fills in common ones. It can also use variables and "
+                       "readings such as Box1.vx (see the Variables panel).")
         self._note("Point is in the body's frame. Direction frame 'body' turns the load "
                    "with the body.")
 
@@ -512,8 +680,7 @@ class PropertyEditor(QWidget):
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        edit = QLineEdit(ld.magnitude)
-        edit.setToolTip("An expression in t, e.g. 100*sin(2*pi*t) or 50*step(t, 1)")
+        edit = formula_edit(ld.magnitude)
         lay.addWidget(edit, 1)
 
         def commit(text=None):
@@ -608,9 +775,19 @@ class PropertyEditor(QWidget):
             plot.clear()
             plot.addItem(line)
             message.hide()
+            message.setStyleSheet(ERROR_STYLE)
             span = self._spans[ld.id]
             try:
-                signal = LoadSignal(ld)
+                try:
+                    preview = ScenePreview(self.scene)
+                except FormulaError as exc:
+                    raise SceneError(str(exc)) from None
+                signal = preview.signal(ld)
+                if signal.table is None and preview.ev.uses_readings(ld.magnitude):
+                    message.setText("This uses readings of the simulation, which count as 0 "
+                                    "in this preview.")
+                    message.setStyleSheet("color: palette(placeholder-text);")
+                    message.show()
                 if signal.table is not None:
                     ts, curves = preview_curves(signal.table, ld.interpolation, ld.repeat,
                                                 ld.table_scale, span)
@@ -653,6 +830,10 @@ class PropertyEditor(QWidget):
         self._float(s, "timestep", "Time step", lo=0.0001, hi=0.01, decimals=5, step=0.0005,
                     suffix="s")
         self._bool(s, "ground", "Ground plane")
+        self._float(s, "ground_size", "Ground size", lo=0.5, hi=10000, decimals=1, step=5,
+                    suffix="m", structural=True)
+        self._note("A square this wide, centred on the origin. Bodies that go past its edge "
+                   "fall off.")
         self._float(s, "ground_friction", "Ground friction μ", lo=0, hi=10, step=0.05)
         self._float(s, "grid", "Snap grid", lo=0, step=0.05, suffix="m", structural=False)
         self._float(s, "arrow_scale", "Arrow scale", lo=0, decimals=5, step=0.001,
@@ -704,21 +885,34 @@ class PlotPanel(QWidget):
 
         self._curves: dict[str, pg.PlotDataItem] = {}
         self._checked: set[str] = set()
+        self._units: dict[str, str] = {}
         self._recorder = None
 
-    def set_channels(self, names: list[str]) -> None:
-        keep = {i.text() for i in self._iter_items() if i.checkState() == Qt.CheckState.Checked}
+    def set_channels(self, names: list[str], units: list[str] | None = None) -> None:
+        units = units or [""] * len(names)
+        self._units = dict(zip(names, units, strict=True))
+        keep = {self._name(i) for i in self._iter_items()
+                if i.checkState() == Qt.CheckState.Checked}
         keep |= self._checked
         self.list.blockSignals(True)
         self.list.clear()
         for n in names[1:]:  # skip t
-            it = QListWidgetItem(n)
+            it = QListWidgetItem(self._label(n))
+            it.setData(Qt.ItemDataRole.UserRole, n)
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if n in keep else Qt.CheckState.Unchecked)
             self.list.addItem(it)
         self.list.blockSignals(False)
         self._filter(self.filter.text())
         self._sync_curves()
+
+    def _label(self, name: str) -> str:
+        unit = self._units.get(name, "")
+        return f"{name} [{unit}]" if unit else name
+
+    @staticmethod
+    def _name(item: QListWidgetItem) -> str:
+        return item.data(Qt.ItemDataRole.UserRole) or item.text()
 
     def _iter_items(self):
         return (self.list.item(i) for i in range(self.list.count()))
@@ -728,7 +922,7 @@ class PlotPanel(QWidget):
             it.setHidden(text.lower() not in it.text().lower())
 
     def _sync_curves(self) -> None:
-        self._checked = {i.text() for i in self._iter_items()
+        self._checked = {self._name(i) for i in self._iter_items()
                          if i.checkState() == Qt.CheckState.Checked}
         for name in list(self._curves):
             if name not in self._checked:
@@ -736,8 +930,20 @@ class PlotPanel(QWidget):
         for name in sorted(self._checked):
             if name not in self._curves:
                 color = self.PALETTE[len(self._curves) % len(self.PALETTE)]
-                self._curves[name] = self.plot.plot(name=name, pen=pg.mkPen(color, width=2))
+                self._curves[name] = self.plot.plot(name=self._label(name),
+                                                    pen=pg.mkPen(color, width=2))
+        self._label_axis()
         self.update_data(self._recorder)
+
+    def _label_axis(self) -> None:
+        """Name the y unit when every curve shares it; otherwise point at the legend."""
+        units = {self._units.get(n, "") for n in self._curves}
+        if not units:
+            self.plot.setLabel("left", "")
+        elif len(units) == 1:
+            self.plot.setLabel("left", units.pop() or "value")
+        else:
+            self.plot.setLabel("left", "mixed units (see legend)")
 
     def update_data(self, recorder) -> None:
         self._recorder = recorder

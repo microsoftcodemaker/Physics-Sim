@@ -76,13 +76,24 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Edit anything | Select it in the view or the Scene list, change it in Properties |
 | Make a load change over time | Select it. **Varies by: expression** takes any formula in `t`; **Shapes** fills in a step, ramp, pulse, sine, square wave, decaying oscillation or frequency sweep. **Varies by: table** uses time points: **Edit table / import CSV…** imports a CSV, TSV or text file (pick the time and value columns; times in ms or minutes are converted), pastes cells from a spreadsheet, or lets you type them. A table can hold one value per row (along Direction) or x, y, z (the whole vector), step or interpolate between points, repeat, and be scaled. A preview under the load shows it over time, with a line at the current simulation time. |
 | Run | The bar under the view: **Run/Pause** (Space), **Step** (S), **Reset** (Ctrl+R), speed, the clock, and **Export CSV**. It shows whether you are editing, running or paused, and stays put when the plots are closed. Also in the **Simulate** menu. |
-| Air drag | On by default: each body gets ½ ρ Cd A v², with the exposed area A and the drag coefficient Cd worked out every step from its shape and direction of travel. Untick **Calculate from shape** on a body to type your own Cd. Air density is in the scene settings (0 for a vacuum). |
-| Read results | Select an item while running to see its forces; tick quantities in Plots; **Ctrl+E** exports CSV |
+| Control things while running | Open **Variables** (beside the plots, or the button on the simulation bar). A **parameter** is a number with a slider you can drag while running; a **formula** is worked out every step, e.g. `error = target - Arm_pivot.angle`. Any field with an **ƒ** button in Properties (motor speed, torque or angle; spring rest length; rope or rod length) and every load magnitude can use them, along with readings of the simulation such as `Box1.vx` or `Hoist_rope.tension`. **Insert reading** lists every name. Variables are plotted and exported like everything else. The **Controlled crane** example slews its arm and winds its rope from two sliders. |
+| Drive a joint to an angle | Set a pin's **Motor** to **angle**: a servo that turns to the target (a number or formula, in degrees from where the run starts), with a stiffness, damping and torque limit. It reports STALLED when it can't reach the target within its limit. |
+| See what a body can still do | Select it: **Can move** counts the independent ways it can move (out of 6) and names what holds or drives it. Speed and angle motor modes are greyed out on a pin whose turn something else already decides, and a scene with a drive that fights an attachment won't run; the message names the culprit. Torque mode, forces, springs and ropes are pushes, so they are always allowed. |
+| Ground | Scene settings (click empty space): on or off, its size (a square centred on the origin; bodies past the edge fall off) and its friction. |
+| Air drag | On by default: each body gets ½ ρ Cd A v², worked out every step from the direction it is moving. A is the body's silhouette seen along that direction, so only the faces meeting the flow count, each by how squarely it meets it; Cd blends those faces' coefficients by the area each contributes. Untick **Calculate from shape** on a body to type your own Cd. Air density is in the scene settings (0 for a vacuum). |
+| Read results | Select an item while running to see its forces; tick quantities in Plots (units in brackets; the y axis shows the unit when every curve shares one); **Ctrl+E** exports CSV with units in the column headers |
 | Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
 | Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. |
 | Look from underneath | Orbit below the ground: it turns see-through (the grid fades) and clicks reach the bodies above |
 
-Load magnitudes are expressions in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`, and may
+**Formulas** use `t` (s), `dt` (the time step), math functions, variables, readings
+(`<name>.<quantity>`; spaces in names become `_`), the shapes below, and helpers that remember
+earlier steps: `integral(x)`, `derivative(x)`, `prev(x)`, `delay(x, seconds)`,
+`smooth(x, seconds)` (a first-order filter) and `latch(on, off)`. A PID controller is one line:
+`kp*error + ki*integral(error) + kd*derivative(error)`. Formula variables are worked out in the
+order they need each other; a loop is an error unless one of them is wrapped in `prev(...)`.
+
+Load magnitudes are formulas in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`, and may
 use `step(t, t0)`, `ramp(t, t0, t1)`, `smoothstep(t, t0, t1)`, `pulse(t, t0, width)`,
 `square(t, period)` and `triangle(t, period)`. A table holds its first value before its first
 point and its last value after its last point (or starts again, with **Repeat**). The
@@ -114,6 +125,15 @@ face-on (1.17 for a thin plate, less for long blocks end-on), and for cylinders 
 side-on by length to diameter, blended by how much each face shows. Joint reactions are computed
 from the solver's constraint forces via the constraint Jacobian.
 
+Each step starts by measuring pin angles, then works out formula variables, then loads,
+motors and lengths that use them (spring rest lengths, rope ranges and rod equalities are
+changed in the model as it runs). `freedom.py` decides what may be driven: every pin, weld and
+fixed-length rod is a set of rows in MuJoCo's constraint Jacobian, and a drive (a speed or
+angle motor, or a rod whose length follows a formula) is one more row. The drive is allowed
+only if it raises the rank of the stacked rows, that is, if it controls a motion nothing else
+already decides; taking out each attachment in turn names the ones in the way. A body's
+"Can move" count is the rank of its part of the null space of those rows.
+
 ## Checks
 
 ```powershell
@@ -128,7 +148,9 @@ The tests compare against textbook results: free fall, terminal velocity (dampin
 drag), drag coefficients and silhouette areas, one scene with springs in series and in
 parallel, a rope, a rod, a pin, a weld, several forces, a torque and an impulse at once;
 time tables (momentum = area under the force curve, steps, repeats, x/y/z tables, body
-frame), CSV parsing (headers, ms times, semicolons, decimal commas, spreadsheet paste); simple and
+frame), CSV parsing (headers, ms times, semicolons, decimal commas, spreadsheet paste);
+formulas (memory helpers, ordering, loops, mistakes), feedback through variables, servos,
+winches and actuators, and the drive check (pins, welds, ropes, rods, a four-bar); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
 
@@ -139,5 +161,9 @@ weld reactions (force and moment), motor speed, and that every example's joints 
   angular damping), and no wind.
 - Restitution (bounciness) and per-pair friction.
 - Prismatic (slider) joints and gears.
-- Motors are a proportional speed controller applied as an external torque; a very high
-  gain on a light body can go unstable (the app stops and says so).
+- Motors are controllers applied as an external torque; a very high gain or servo stiffness
+  on a light body can go unstable (the app stops and says so).
+- The drive check is made at the starting pose; a mechanism that locks up later (a rope
+  going taut, links lining up) makes a motor stall at its torque limit instead.
+- Rules ("when this happens, do that": switch loads, break attachments, pause) and driven
+  supports that follow a path are planned next.

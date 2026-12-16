@@ -19,10 +19,12 @@ import numpy as np
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDockWidget, QLabel, QMessageBox
 
 from physics_sim.app import MainWindow
 from physics_sim.gizmo import SIZE_PX
+
+ROOT = Path(__file__).resolve().parents[1]
 
 failures: list[str] = []
 QMessageBox.warning = staticmethod(lambda *a, **k: failures.append(f"dialog: {a[1:]}"))
@@ -313,6 +315,20 @@ def time_loads() -> None:
     check(win.props._time_line is not None and win.props._time_line.isVisible()
           and abs(win.props._time_line.value() - t) < 1e-9,
           "the preview marks the simulation time")
+    plots = win.plots
+    items = {plots.list.item(i).text(): plots.list.item(i) for i in range(plots.list.count())}
+    for label in ("Box1 x [m]", "Box1 vx [m/s]"):
+        check(label in items, f"plot list shows units: {label}")
+    items["Box1 x [m]"].setCheckState(Qt.CheckState.Checked)
+    check(plots.plot.getAxis("left").labelText == "m", "one unit: the y axis says m")
+    items["Box1 vx [m/s]"].setCheckState(Qt.CheckState.Checked)
+    check("mixed" in plots.plot.getAxis("left").labelText, "two units: the y axis points "
+          "to the legend")
+    items["Box1 x [m]"].setCheckState(Qt.CheckState.Unchecked)
+    win._advance()
+    check(plots.plot.getAxis("left").labelText == "m/s", "back to one unit: m/s")
+    check(bar.run_button.text() == "Pause" and not bar.run_button.icon().isNull(),
+          "the run button reads Pause with a drawn icon")
     pos, _ = win.sim.body_pose(b.id)
     check(pos[0] > 0.01, f"the table force pushed the box along x: {pos[0]:.3f} m")
     shot("running")
@@ -322,9 +338,60 @@ def time_loads() -> None:
     app.processEvents()
     check(bar.isVisible(), "the bar stays when the Plots panel is closed")
     plots.show()
+    app.processEvents()
+    win.size_bottom_docks()
     win.reset_sim()
     check(bar.state.text() == "Editing" and bar.clock.text() == "t = 0.000 s",
           "reset goes back to Editing at t = 0")
+
+
+def variables() -> None:
+    """The Variables panel drives a servo and a winch live; conflicting modes are greyed."""
+    win.dirty = False
+    win.open_path(ROOT / "examples" / "four_bar.json")
+    rocker = next(a for a in win.scene.attachments if a.name == "Rocker pivot")
+    win.select(rocker.id)
+    app.processEvents()
+    combo = next(w for w in win.props.findChildren(QComboBox) if w.findText("angle") >= 0)
+    model = combo.model()
+    check(not model.item(combo.findText("angle")).isEnabled()
+          and not model.item(combo.findText("speed")).isEnabled()
+          and model.item(combo.findText("torque")).isEnabled(),
+          "four-bar: speed and angle are greyed on a second pivot, torque is not")
+    check("driven by Drive motor" in combo.toolTip(), "the greyed modes say why")
+
+    win.dirty = False
+    win.open_path(ROOT / "examples" / "controlled_crane.json")
+    panel = win.variables
+    dock = win.findChild(QDockWidget, "Variables")
+    check(dock.isVisible(), "the Variables panel is open")
+    check(set(panel._param_widgets) == {"slew", "hoist"}, "both parameters have sliders")
+    arm = next(b for b in win.scene.bodies if b.name == "Arm")
+    win.select(arm.id)
+    app.processEvents()
+    check(any("driven by Slew motor" in w.text() for w in win.props.findChildren(QLabel)),
+          "the arm's Can move line names the motor driving it")
+    win.toggle_run()
+    for _ in range(180):
+        win._advance()
+    slew = next(a for a in win.scene.attachments if a.name == "Slew motor")
+    check(abs(win.sim.readouts()[slew.id].angle - 90) < 6, "the servo goes to slew = 90°")
+    spin, slider = panel._param_widgets["slew"]
+    check(spin.isEnabled() and slider.isEnabled(), "sliders work while running")
+    check(not panel.add_param.isEnabled(), "adding variables waits for Reset")
+    slider.setValue(round((0 - (-180)) / 360 * 1000))  # drag to 0°
+    for _ in range(240):
+        win._advance()
+    # the hanging load swings and tugs the arm a few degrees either way: real crane sway
+    check(abs(win.sim.readouts()[slew.id].angle) < 6, "dragging the slider turns it back to 0°")
+    check(panel._now["slew_error"].text() not in ("", "–"), "formula values show live")
+    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
+    check("slew_error [°]" in names and "Slew motor angle [°]" in names,
+          "variables and pin angles can be plotted")
+    shot("variables_running")
+    win.reset_sim()
+    check(panel.add_param.isEnabled(), "Reset makes variables editable again")
+    check(win.scene.variables[0].value == 0.0, "the slider's last value is kept")
 
 
 def main() -> int:
@@ -333,6 +400,7 @@ def main() -> int:
             placement()
             gizmos()
             time_loads()
+            variables()
         except Exception:  # noqa: BLE001
             failures.append(traceback.format_exc())
             print(failures[-1])

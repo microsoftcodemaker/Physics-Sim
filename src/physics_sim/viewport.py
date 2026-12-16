@@ -110,8 +110,17 @@ def _unit_line() -> pv.PolyData:
     return pv.Line((0, 0, 0), (1, 0, 0))
 
 
+def grid_step(size: float) -> float:
+    """Grid line spacing that keeps about 10 to 40 lines across a ground of this size."""
+    for step in (0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0):
+        if size / step <= 40:
+            return step
+    return size / 40
+
+
 def _grid(extent: float = 5.0, step: float = 0.5) -> pv.PolyData:
     ticks = np.arange(-extent, extent + 1e-9, step)
+    ticks = ticks[np.abs(ticks) <= extent + 1e-9]
     pts, lines = [], []
     for v in ticks:
         for a, b in (((v, -extent), (v, extent)), ((-extent, v), (extent, v))):
@@ -460,7 +469,9 @@ class Viewport(QWidget):
         self._hover_marker.visibility = False
         for target in self._valid_targets():
             if target is None:
-                mesh = pv.Plane(center=(0, 0, 0.004), direction=(0, 0, 1), i_size=10, j_size=10)
+                size = max(self.scene.settings.ground_size, 0.01)
+                mesh = pv.Plane(center=(0, 0, 0.004), direction=(0, 0, 1), i_size=size,
+                                j_size=size)
                 matrix = np.eye(4)
             else:
                 b = self.scene.body(target)
@@ -551,10 +562,13 @@ class Viewport(QWidget):
         self._peaks = {"force": 0.0, "torque": 0.0}
 
         ground_on = self.scene.settings.ground
-        plane = pv.Plane(center=(0, 0, 0), direction=(0, 0, 1), i_size=10, j_size=10)
+        size = max(self.scene.settings.ground_size, 0.01)
+        plane = pv.Plane(center=(0, 0, 0), direction=(0, 0, 1), i_size=size, j_size=size)
         g = p.add_mesh(plane, color="#E9ECEF", opacity=1.0 if ground_on else 0.25,
                        lighting=False, reset_camera=False)
-        grid = p.add_mesh(_grid(), color="#B8C0CC", line_width=1, pickable=False,
+        half = size / 2
+        step = grid_step(size)
+        grid = p.add_mesh(_grid(half, step), color="#B8C0CC", line_width=1, pickable=False,
                           reset_camera=False)
         # from below, the plane is culled (see-through) and the grid fades: see _on_render_start
         g.prop.culling = "back"

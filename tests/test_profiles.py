@@ -119,13 +119,13 @@ def test_csv_written_by_the_app_can_be_read_back(tmp_path):
     b = s.add_body("box")
     s.add_load("force", b.id, magnitude="3*t")
     sim = Simulation(s)
-    rec = Recorder(sim.channel_names())
+    rec = Recorder(sim.channel_names(), sim.channel_units())
     for _ in range(5):
         sim.step(100)
         rec.add(sim.sample())
     rec.save_csv(tmp_path / "out.csv")
     names, rows = parse_table_text((tmp_path / "out.csv").read_text())
-    table = build_table(rows, 0, [names.index("Force1 value")])
+    table = build_table(rows, 0, [names.index("Force1 value [N]")])
     assert table[-1] == pytest.approx([0.5, 1.5])
 
 

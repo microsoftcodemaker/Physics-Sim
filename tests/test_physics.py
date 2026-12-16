@@ -98,6 +98,26 @@ def test_resting_on_ground():
     assert pos[2] == pytest.approx(0.1, abs=0.002)
 
 
+@pytest.mark.parametrize("shape", ["box", "cylinder", "sphere"])
+def test_every_shape_rests_on_the_ground(shape):
+    s = Scene()
+    b = s.add_body(shape)
+    sim = Simulation(s)
+    run(sim, 1.0)
+    assert sim.body_pose(b.id)[0][2] == pytest.approx(b.half_height(), abs=0.002)
+
+
+def test_bodies_fall_off_the_edge_of_the_ground():
+    s = Scene()
+    s.settings.ground_size = 2.0
+    on = s.add_body("box", position=[0.8, 0, 0.1])
+    off = s.add_body("box", position=[1.3, 0, 0.1])
+    sim = Simulation(s)
+    run(sim, 1.0)
+    assert sim.body_pose(on.id)[0][2] == pytest.approx(0.1, abs=0.002)
+    assert sim.body_pose(off.id)[0][2] < -2.0
+
+
 def test_constant_force_on_free_body():
     s = scene_without_ground(gravity=[0, 0, 0])
     b = s.add_body("box", mass=2.0)
@@ -136,6 +156,12 @@ def test_air_drag_coefficients_from_shape():
     assert shape_drag("box", [0.2, 0.2, 0.2], [1, 1, 1])[1] == pytest.approx(0.04 * math.sqrt(3))
     assert shape_drag("box", [1, 1, 0.001], [0, 0, 1])[0] == pytest.approx(1.17, abs=0.01)
     assert shape_drag("sphere", [0.1], [0, 1, 0]) == pytest.approx((0.47, math.pi * 0.01))
+    # a 1 m x 1 m x 0.01 m plate moving at 30° to its face: only the faces that meet the
+    # flow count, each by how squarely it meets it (the plate's silhouette)
+    u = [0, math.sin(math.radians(30)), math.cos(math.radians(30))]
+    cd, area = shape_drag("box", [1.0, 1.0, 0.01], u)
+    assert area == pytest.approx(1.0 * math.cos(math.radians(30)) + 0.01 * math.sin(math.radians(30)))
+    assert cd == pytest.approx(1.17, abs=0.01)  # nearly all of that is the broad face
     cd_end, a_end = shape_drag("cylinder", [0.05, 1.0], [0, 0, 1])
     cd_side, a_side = shape_drag("cylinder", [0.05, 1.0], [1, 0, 0])
     assert a_end == pytest.approx(math.pi * 0.05**2) and a_side == pytest.approx(0.1)
@@ -290,13 +316,14 @@ def test_recorder_csv(tmp_path):
     s = scene_without_ground()
     s.add_body("box")
     sim = Simulation(s)
-    rec = Recorder(sim.channel_names())
+    rec = Recorder(sim.channel_names(), sim.channel_units())
     for _ in range(3):
         sim.step(10)
         rec.add(sim.sample())
     rec.save_csv(tmp_path / "out.csv")
     lines = (tmp_path / "out.csv").read_text().splitlines()
-    assert lines[0].startswith("t,Box1 x")
+    assert lines[0].startswith("t [s],Box1 x [m],")
+    assert "Box1 vx [m/s]" in lines[0] and "Box1 wx [rad/s]" in lines[0]
     assert len(lines) == 4
     assert rec.column("t")[-1] == pytest.approx(0.03)
 

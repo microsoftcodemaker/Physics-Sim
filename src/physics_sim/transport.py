@@ -7,8 +7,8 @@ when the plots are closed or floated.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QFontDatabase
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QToolButton,
 )
+
+from physics_sim.icons import tool_icon
 
 SPEEDS = ("0.1×", "0.25×", "0.5×", "1×", "2×", "5×", "10×")
 STATES = {
@@ -42,9 +44,16 @@ class TransportBar(QFrame):
         lay.setContentsMargins(8, 4, 8, 4)
         lay.setSpacing(6)
 
-        self.run_button = self._button(run)
+        # Run is drawn by hand (white icon on a coloured fill); the action keeps its own
+        # palette-coloured icon for the Simulate menu
+        self.run_button = QToolButton()
         self.run_button.setObjectName("RunButton")
-        width = self.run_button.fontMetrics().horizontalAdvance("❚❚ Pause") + 34
+        self.run_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.run_button.setIconSize(QSize(14, 14))
+        self.run_button.setToolTip(run.toolTip())
+        self.run_button.clicked.connect(run.trigger)
+        run.changed.connect(lambda: self.run_button.setEnabled(run.isEnabled()))
+        width = self.run_button.fontMetrics().horizontalAdvance("Pause") + 14 + 40
         self.run_button.setMinimumWidth(width)
         self.set_running(False)
         lay.addWidget(self.run_button)
@@ -62,6 +71,7 @@ class TransportBar(QFrame):
         self.speed.setMinimumWidth(self.speed.fontMetrics().horizontalAdvance("0.25×") + 44)
         speed_label.setBuddy(self.speed)
         lay.addWidget(self.speed)
+        self._panels_at = lay.count()  # panel buttons (Variables) go after the speed
         lay.addStretch(1)
 
         self.state = QLabel()
@@ -69,8 +79,10 @@ class TransportBar(QFrame):
         self.state.setMinimumWidth(self.state.fontMetrics().horizontalAdvance("Running") + 22)
         lay.addWidget(self.state)
         self.clock = QLabel()
-        mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        self.clock.setFont(mono)
+        # the interface font, with digits of equal width so the clock doesn't jitter
+        font = QFont(self.font())
+        font.setFeature(QFont.Tag("tnum"), 1)
+        self.clock.setFont(font)
         self.clock.setMinimumWidth(self.clock.fontMetrics().horizontalAdvance("t = 00000.000 s"))
         self.clock.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.clock.setToolTip("Simulated time")
@@ -87,7 +99,8 @@ class TransportBar(QFrame):
     def _button(action: QAction) -> QToolButton:
         b = QToolButton()
         b.setDefaultAction(action)
-        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        b.setIconSize(QSize(14, 14))
         b.setAutoRaise(True)
         return b
 
@@ -98,12 +111,25 @@ class TransportBar(QFrame):
         line.setFrameShadow(QFrame.Shadow.Sunken)
         return line
 
+    def add_panel_button(self, action: QAction) -> QToolButton:
+        """A button that shows or hides a panel used while running (e.g. Variables)."""
+        lay = self.layout()
+        if self._panels_at == lay.indexOf(self.speed) + 1:
+            lay.insertWidget(self._panels_at, self._divider())
+            self._panels_at += 1
+        b = self._button(action)
+        lay.insertWidget(self._panels_at, b)
+        self._panels_at += 1
+        return b
+
     def set_running(self, running: bool) -> None:
         """Run is the one filled button; it turns into Pause while running."""
+        self.run_button.setText("Pause" if running else "Run")
+        self.run_button.setIcon(tool_icon("pause" if running else "play", color="#FFFFFF"))
         color = PRIMARY[running]
         self.run_button.setStyleSheet(
             f"#RunButton {{ background: {color}; color: white; font-weight: 600;"
-            " border: none; border-radius: 4px; padding: 3px 12px; }"
+            " border: none; border-radius: 4px; padding: 3px 12px 3px 9px; }"
             f"#RunButton:hover {{ background: {color}; border: 1px solid white; }}"
             "#RunButton:disabled { background: palette(mid); }"
         )

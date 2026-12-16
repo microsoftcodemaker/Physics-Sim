@@ -17,7 +17,9 @@ SHAPES = ("box", "cylinder", "sphere")
 ATTACHMENT_KINDS = ("pin", "weld", "spring", "rope", "rod")
 TWO_POINT_KINDS = ("spring", "rope", "rod")
 LOAD_KINDS = ("force", "torque", "impulse")
-MOTOR_MODES = ("none", "speed", "torque")
+MOTOR_MODES = ("none", "speed", "torque", "angle")
+VARIABLE_KINDS = ("parameter", "formula")
+Number = float | str  # a fixed value, or a formula (see physics_sim.expressions)
 LOAD_FRAMES = ("world", "body")
 LOAD_SOURCES = ("expression", "table")
 
@@ -99,6 +101,12 @@ class Attachment:
 
     A negative ``rest_length`` (spring) or ``length`` (rope, rod) means "use
     the distance between the points when the simulation starts".
+
+    Fields typed :data:`Number` take a number or a formula, worked out every step:
+    a spring's rest length, a rope's or rod's length (a winch or a linear
+    actuator), and a pin motor's target speed (rad/s), torque (N·m) or angle (°,
+    from the start). In ``angle`` mode the motor is a servo: torque =
+    ``servo_stiffness`` × error − ``servo_damping`` × speed, capped at ``motor_torque``.
     """
 
     name: str
@@ -110,12 +118,15 @@ class Attachment:
     axis: list[float] = field(default_factory=lambda: [0.0, 1.0, 0.0])
     stiffness: float = 500.0
     damping: float = 5.0
-    rest_length: float = -1.0
-    length: float = -1.0
+    rest_length: Number = -1.0
+    length: Number = -1.0
     motor: str = "none"
-    motor_speed: float = 1.0
-    motor_torque: float = 10.0
+    motor_speed: Number = 1.0
+    motor_torque: Number = 10.0
     motor_gain: float = 5.0
+    motor_angle: Number = 0.0
+    servo_stiffness: float = 50.0  # N·m/rad
+    servo_damping: float = 5.0  # N·m·s/rad
     id: str = field(default_factory=new_id)
 
 
@@ -155,6 +166,24 @@ class Load:
 
 
 @dataclass
+class Variable:
+    """A named number formulas can use.
+
+    A ``parameter`` holds ``value`` and can be changed while running (a slider
+    from ``lo`` to ``hi``). A ``formula`` is worked out from ``formula`` every step.
+    """
+
+    name: str
+    kind: str = "parameter"
+    value: float = 0.0
+    formula: str = "0"
+    unit: str = ""
+    lo: float = 0.0
+    hi: float = 10.0
+    id: str = field(default_factory=new_id)
+
+
+@dataclass
 class Settings:
     gravity: list[float] = field(default_factory=lambda: [0.0, 0.0, -9.81])
     air_density: float = AIR_DENSITY  # kg/m³ for air drag; 0 turns air drag off
@@ -162,6 +191,7 @@ class Settings:
     angular_drag: float = 0.0  # N·m·s/rad
     timestep: float = 0.001
     ground: bool = True
+    ground_size: float = 10.0  # m, side of the square ground; bodies past its edge fall off
     ground_friction: float = 0.8
     grid: float = 0.1  # snap spacing in m; 0 turns snapping off
     arrow_scale: float = 0.0  # m of arrow per N (or N·m); 0 scales arrows to fit the view
@@ -172,6 +202,7 @@ class Scene:
     bodies: list[Body] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     loads: list[Load] = field(default_factory=list)
+    variables: list[Variable] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
 
     # ---- lookup
@@ -181,8 +212,8 @@ class Scene:
             return None
         return next((b for b in self.bodies if b.id == body_id), None)
 
-    def item(self, item_id: str) -> Body | Attachment | Load | None:
-        for group in (self.bodies, self.attachments, self.loads):
+    def item(self, item_id: str) -> Body | Attachment | Load | Variable | None:
+        for group in (self.bodies, self.attachments, self.loads, self.variables):
             for it in group:
                 if it.id == item_id:
                     return it
@@ -193,7 +224,8 @@ class Scene:
         return b.name if b else "Ground"
 
     def unique_name(self, prefix: str) -> str:
-        taken = {it.name for it in (*self.bodies, *self.attachments, *self.loads)}
+        taken = {it.name for it in (*self.bodies, *self.attachments, *self.loads,
+                                    *self.variables)}
         n = 1
         while f"{prefix}{n}" in taken:
             n += 1
@@ -206,7 +238,7 @@ class Scene:
         b = Body(
             name=self.unique_name(shape.capitalize()),
             shape=shape,
-            size=list(sizes[shape]),
+            size=list(kw.pop("size", sizes[shape])),
             color=DEFAULT_COLORS[len(self.bodies) % len(DEFAULT_COLORS)],
             **kw,
         )
@@ -238,6 +270,13 @@ class Scene:
             if a.id != item_id and item_id not in (a.body_a, a.body_b)
         ]
         self.loads = [ld for ld in self.loads if ld.id != item_id and ld.body != item_id]
+        self.variables = [v for v in self.variables if v.id != item_id]
+
+    def add_variable(self, kind: str = "parameter", **kw) -> Variable:
+        name = kw.pop("name", None) or self.unique_name("p" if kind == "parameter" else "f")
+        v = Variable(name=name, kind=kind, **kw)
+        self.variables.append(v)
+        return v
 
     def world_point(self, body_id: str | None, local: list[float]) -> np.ndarray:
         b = self.body(body_id)
@@ -258,6 +297,7 @@ class Scene:
             bodies=[build(Body, d) for d in data.get("bodies", [])],
             attachments=[build(Attachment, d) for d in data.get("attachments", [])],
             loads=[build(Load, d) for d in data.get("loads", [])],
+            variables=[build(Variable, d) for d in data.get("variables", [])],
             settings=build(Settings, data.get("settings", {})),
         )
 

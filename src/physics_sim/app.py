@@ -38,6 +38,7 @@ from physics_sim.scene import (
 )
 from physics_sim.simulation import Recorder, SceneError, Simulation
 from physics_sim.transport import TransportBar
+from physics_sim.variables_panel import VariablesPanel
 from physics_sim.viewport import Viewport
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -83,9 +84,15 @@ class MainWindow(QMainWindow):
         self.tree = SceneTree()
         self.props = PropertyEditor()
         self.plots = PlotPanel()
+        self.variables = VariablesPanel()
         self._dock("Scene", self.tree, Qt.DockWidgetArea.LeftDockWidgetArea)
         self._dock("Properties", self.props, Qt.DockWidgetArea.RightDockWidgetArea)
         self._dock("Plots", self.plots, Qt.DockWidgetArea.BottomDockWidgetArea)
+        # variables sit beside the plots: both are used while the simulation runs
+        self._dock("Variables", self.variables, Qt.DockWidgetArea.BottomDockWidgetArea)
+        self.splitDockWidget(self.findChild(QDockWidget, "Plots"),
+                             self.findChild(QDockWidget, "Variables"), Qt.Orientation.Horizontal)
+        QTimer.singleShot(0, self.size_bottom_docks)  # once the window has its size
         # plots take about a quarter of the height, so short screens keep a usable 3D view
         self.resizeDocks([self.findChild(QDockWidget, "Plots")],
                          [max(150, min(300, self.height() // 4))], Qt.Orientation.Vertical)
@@ -107,6 +114,12 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     # ------------------------------------------------------------------ setup
+
+    def size_bottom_docks(self) -> None:
+        """Plots get most of the bottom; Variables the rest."""
+        self.resizeDocks(
+            [self.findChild(QDockWidget, "Plots"), self.findChild(QDockWidget, "Variables")],
+            [self.width() * 3 // 5, self.width() * 2 // 5], Qt.Orientation.Horizontal)
 
     def _dock(self, title: str, widget, area) -> None:
         dock = QDockWidget(title, self)
@@ -216,11 +229,15 @@ class MainWindow(QMainWindow):
         self.mode_actions["select"].setChecked(True)
 
         # Simulation controls: their own menu, and a bar between the view and the plots
-        self.run_action = self._act("▶ Run", self.toggle_run, "Space", tip="Run or pause (Space)")
+        self.run_action = self._act("Run", self.toggle_run, "Space", tip="Run or pause (Space)")
         self.step_action = self._act("Step", self.step_once, "S",
                                      tip="Advance one frame and pause (S)")
-        self.reset_action = self._act("■ Reset", self.reset_sim, "Ctrl+R",
+        self.reset_action = self._act("Reset", self.reset_sim, "Ctrl+R",
                                       tip="Stop and go back to editing (Ctrl+R)")
+        self.run_action.setIcon(tool_icon("play"))
+        self.step_action.setIcon(tool_icon("step"))
+        self.reset_action.setIcon(tool_icon("stop"))
+        self.export_action.setIcon(tool_icon("export"))
         self.export_action.setToolTip("Save every recorded quantity to a CSV file (Ctrl+E)")
         sim_menu = QMenu("&Simulate", self)
         for a in (self.run_action, self.step_action, self.reset_action, None,
@@ -230,6 +247,13 @@ class MainWindow(QMainWindow):
         self.transport = TransportBar(self.run_action, self.step_action, self.reset_action,
                                       self.export_action)
         self._central.addWidget(self.transport)
+        # a plain button (not a toggle), so it doesn't read as a state like Running
+        vars_dock = self.findChild(QDockWidget, "Variables")
+        vars_action = self._act("Variables", lambda: self._show_dock(vars_dock),
+                                tip="Show the Variables panel: parameters with sliders you "
+                                    "can drag while running, and formulas")
+        vars_action.setIcon(tool_icon("sliders"))
+        self.transport.add_panel_button(vars_action)
         self.edit_actions += [self.undo_action, self.redo_action, self.delete_action,
                               self.rotate_action, self.ground_action, self.duplicate_action]
 
@@ -246,6 +270,8 @@ class MainWindow(QMainWindow):
         vp.arrowScale.connect(self.arrow_label.setText)
         self.tree.itemSelected.connect(self.select)
         self.props.changed.connect(self._property_changed)
+        self.variables.changed.connect(self._variables_changed)
+        self.variables.parameterChanged.connect(self._parameter_changed)
         self.props.fireImpulse.connect(self.fire_impulse)
 
     # --------------------------------------------------------------- editing
@@ -270,9 +296,27 @@ class MainWindow(QMainWindow):
         if structural:
             self.tree.set_scene(self.scene, self.selected)
 
+    def _show_dock(self, dock: QDockWidget) -> None:
+        dock.show()
+        dock.raise_()
+
+    def _variables_changed(self, structural: bool) -> None:
+        if self.sim is None:
+            self._commit(structural=False)
+            if structural:  # previews and formula checks in Properties use variables
+                self._show_properties()
+        else:  # a parameter moved while running: keep it, without an undo step
+            self.dirty = True
+            self._update_title()
+
+    def _parameter_changed(self, name: str, value: float) -> None:
+        if self.sim is not None:
+            self.sim.set_parameter(name, value)
+
     def _refresh_all(self) -> None:
         self.viewport.set_scene(self.scene)
         self.tree.set_scene(self.scene, self.selected)
+        self.variables.set_scene(self.scene)
         self._show_properties()
 
     def _show_properties(self) -> None:
@@ -416,9 +460,9 @@ class MainWindow(QMainWindow):
         except SceneError as exc:
             QMessageBox.warning(self, "Cannot run this scene", str(exc))
             return False
-        self.recorder = Recorder(self.sim.channel_names())
+        self.recorder = Recorder(self.sim.channel_names(), self.sim.channel_units())
         self.recorder.add(self.sim.sample())
-        self.plots.set_channels(self.recorder.names)
+        self.plots.set_channels(self.recorder.names, self.recorder.units)
         self.plots.update_data(self.recorder)
         self.set_mode("select")
         self.viewport.set_simulation(self.sim)
@@ -426,12 +470,15 @@ class MainWindow(QMainWindow):
         for a in self.edit_actions:
             a.setEnabled(False)
         self.props.set_editable(False)
+        self.variables.set_editable(False)
+        self.variables.show_values(self.sim.variables())
         return True
 
     def _set_running(self, running: bool, slow: bool = False) -> None:
         """Keep the Run/Pause button, the state chip and the clock in step."""
         self.running = running
-        self.run_action.setText("❚❚ Pause" if running else "▶ Run")
+        self.run_action.setText("Pause" if running else "Run")
+        self.run_action.setIcon(tool_icon("pause" if running else "play"))
         self.transport.set_running(running)
         if self.sim is None:
             self.transport.show_state("editing", 0.0)
@@ -458,6 +505,8 @@ class MainWindow(QMainWindow):
         for a in self.edit_actions:
             a.setEnabled(True)
         self.props.set_editable(True)
+        self.variables.set_editable(True)
+        self.variables.show_values(None)
         self.props.set_time(None)
         self._update_readout()
         self._set_running(False)
@@ -498,6 +547,7 @@ class MainWindow(QMainWindow):
         self.transport.show_state("running" if self.running else "paused", sim.time,
                                   slow and self.running)
         self.props.set_time(sim.time)
+        self.variables.show_values(sim.variables())
 
     def _update_readout(self) -> None:
         sim, item = self.sim, self.scene.item(self.selected) if self.selected else None
@@ -531,8 +581,14 @@ class MainWindow(QMainWindow):
                     f"  F  {fmt(r.force)} N   |F| {np.linalg.norm(r.force):.3f}",
                     f"  M  {fmt(r.torque)} N·m   |M| {np.linalg.norm(r.torque):.3f}",
                 ]
+                if item.kind == "pin":
+                    lines.append(f"angle  {r.angle:.2f} °  (turn since the start)")
                 if item.kind == "pin" and item.motor != "none":
                     lines.append(f"motor  {r.motor_torque:.3f} N·m at {r.motor_speed:.3f} rad/s")
+                    if r.target is not None:
+                        unit = "°" if item.motor == "angle" else "rad/s"
+                        lines.append(f"target {r.target:.3f} {unit}"
+                                     + ("   STALLED at max torque" if r.stalled else ""))
             else:
                 lines += [f"tension  {r.tension:.3f} N", f"length   {r.length:.4f} m"]
         self.props.set_readout("\n".join(lines))

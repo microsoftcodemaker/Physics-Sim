@@ -86,6 +86,22 @@ def motor_crane() -> Scene:
     return s
 
 
+def controlled_crane() -> Scene:
+    """The crane, run by variables: drag the slew and hoist sliders while it runs."""
+    s = motor_crane()
+    slew = next(a for a in s.attachments if a.name == "Slew motor")
+    slew.motor, slew.motor_angle, slew.motor_torque = "angle", "slew", 40.0
+    slew.servo_stiffness, slew.servo_damping = 80.0, 30.0
+    hoist = next(a for a in s.attachments if a.name == "Hoist rope")
+    hoist.length = "hoist"
+    s.add_variable("parameter", name="slew", value=90.0, lo=-180.0, hi=180.0, unit="°")
+    s.add_variable("parameter", name="hoist", value=0.5, lo=0.15, hi=1.2, unit="m")
+    s.add_variable("formula", name="slew_error", formula="slew - Slew_motor.angle", unit="°")
+    s.add_variable("formula", name="rope_pull", formula="smooth(Hoist_rope.tension, 0.05)",
+                   unit="N")
+    return s
+
+
 def four_bar() -> Scene:
     s = Scene()
     o2, o4 = np.array([0.0, 1.0]), np.array([1.0, 1.0])
@@ -154,7 +170,8 @@ def cart_push() -> Scene:
 
 def main() -> None:
     OUT.mkdir(exist_ok=True)
-    for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push):
+    for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push,
+               controlled_crane):
         fn().save(OUT / f"{fn.__name__}.json")
         print("wrote", fn.__name__)
 

@@ -11,6 +11,10 @@ How each attachment maps onto MuJoCo:
 Every moving body has a free joint; fixed bodies are static. Loads, air drag
 (F = ½ ρ Cd A v², with Cd and A from each body's shape and direction of travel) and
 motors are applied as external forces each step.
+
+Formulas (see :mod:`physics_sim.expressions`) are worked out at the start of every
+step, in this order: pin angles, formula variables (each after the ones it needs),
+then loads, motors and attachment lengths that use them.
 """
 
 from __future__ import annotations
@@ -24,13 +28,25 @@ from xml.sax.saxutils import quoteattr
 import mujoco
 import numpy as np
 
-from physics_sim.profiles import HELPERS, TableError, check_table, table_value
-from physics_sim.scene import Attachment, Body, Load, Scene, matrix_to_quat
+from physics_sim.expressions import (
+    Evaluator,
+    FormulaError,
+    fixed_value,
+    is_formula,
+    order_formulas,
+)
+from physics_sim.profiles import TableError, check_table, table_value
+from physics_sim.scene import Attachment, Body, Load, Scene, matrix_to_euler_xyz, matrix_to_quat
 
+GROUND_DEPTH = 0.2  # m, thickness of the ground slab below z = 0
 PIN_HALF_SPAN = 0.05  # m between the hinge's anchor and each of its two connect points
 
-_EXPR_NAMES = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
-_EXPR_NAMES.update(abs=abs, min=min, max=max, **HELPERS)
+DRIVEN_FIELDS = {  # attachment fields that may hold a formula, by kind
+    "pin": ("motor_speed", "motor_torque", "motor_angle"),
+    "spring": ("rest_length",),
+    "rope": ("length",),
+    "rod": ("length",),
+}
 
 
 def _f(values) -> str:
@@ -56,29 +72,19 @@ class SceneError(ValueError):
     """The scene cannot be simulated as it stands."""
 
 
-def compile_expression(text: str, label: str):
-    try:
-        code = compile(text.strip() or "0", label, "eval")
-        float(eval(code, {"__builtins__": {}}, {**_EXPR_NAMES, "t": 0.0}))
-    except Exception as exc:
-        raise SceneError(f"{label}: cannot evaluate '{text}': {exc}") from exc
-    return code
-
-
-def eval_expression(code, t: float) -> float:
-    return float(eval(code, {"__builtins__": {}}, {**_EXPR_NAMES, "t": t}))
-
-
 class LoadSignal:
     """A load's value over time: call it with t for (vector, value).
 
     The vector is in the load's frame (world, or the body's own axes). The value is
     the signed magnitude for an expression or a one-column table, and the vector's
-    length for an x, y, z table.
+    length for an x, y, z table. ``ev`` supplies the names a formula may use (just
+    t and math without one); ``update`` runs after the time is set, before the formula.
     """
 
-    def __init__(self, ld: Load):
+    def __init__(self, ld: Load, ev: Evaluator | None = None, update=None):
         self.load = ld
+        self.ev = ev or Evaluator()
+        self.update = update
         self.direction = _unit(ld.direction)
         self.table = None
         if ld.uses_table():
@@ -87,7 +93,10 @@ class LoadSignal:
             except TableError as exc:
                 raise SceneError(f"{ld.name}: {exc}") from exc
         else:
-            self.code = compile_expression(ld.magnitude, ld.name)
+            try:
+                self.code = self.ev.compile(ld.magnitude, ld.name)
+            except FormulaError as exc:
+                raise SceneError(str(exc)) from None
 
     @property
     def is_vector(self) -> bool:
@@ -96,12 +105,51 @@ class LoadSignal:
     def __call__(self, t: float) -> tuple[np.ndarray, float]:
         ld = self.load
         if self.table is None:
-            value = eval_expression(self.code, t)
+            self.ev.set_time(t)
+            try:
+                if self.update is not None:
+                    self.update()
+                value = self.ev.eval(self.code)
+            except FormulaError as exc:
+                raise SceneError(str(exc)) from None
             return self.direction * value, value
         row = table_value(self.table, t, ld.interpolation, ld.repeat) * ld.table_scale
         if row.size == 3:
             return row, float(np.linalg.norm(row))
         return self.direction * float(row[0]), float(row[0])
+
+
+class ScenePreview:
+    """Works out a scene's formulas without simulating, for previews in the editor.
+
+    Readings of the simulation (``Box1.vx`` …) count as 0 here.
+    """
+
+    def __init__(self, scene: Scene, dt: float = 0.001):
+        ev = self.ev = Evaluator(dt)
+        for group, kind in ((scene.bodies, "body"), (scene.loads, "load")):
+            for it in group:
+                ev.add_item(it.name, kind, lambda q: 0.0)
+        for a in scene.attachments:
+            ev.add_item(a.name, a.kind, lambda q: 0.0)
+        for v in scene.variables:
+            ev.add_variable(v.name, v.value, formula=v.kind == "formula")
+        formulas = {v.name: v.formula for v in scene.variables if v.kind == "formula"}
+        self._order = [(n, ev.compile(formulas[n], n)) for n in order_formulas(ev, formulas)]
+
+    def update(self) -> None:
+        for name, code in self._order:
+            self.ev.ns[name] = self.ev.eval(code)
+
+    def signal(self, ld: Load) -> LoadSignal:
+        return LoadSignal(ld, self.ev, self.update)
+
+    def value(self, text, label: str, t: float = 0.0) -> float:
+        """One formula's value at time t (variables worked out first)."""
+        code = self.ev.compile(text, label)
+        self.ev.set_time(t)
+        self.update()
+        return self.ev.eval(code)
 
 
 # ------------------------------------------------------------------------ compile
@@ -118,7 +166,8 @@ class _Constraint:
     axis1: np.ndarray  # pin axis in body1's frame
     eq_ids: list[int] = field(default_factory=list)
     tendon_id: int = -1
-    length: float = 0.0  # rest length (spring) or length (rope, rod)
+    length: float = 0.0  # rest length (spring) or length (rope, rod) at the start
+    start_distance: float = 0.0  # spring, rope, rod: distance between the ends at the start
 
 
 def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
@@ -173,14 +222,16 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
         site(a.body_a, f"s_{a.id}_a", np.asarray(a.point_a, float))
         site(a.body_b, f"s_{a.id}_b", np.asarray(a.point_b, float))
         path = f'<site site="s_{a.id}_a"/><site site="s_{a.id}_b"/>'
+        # a formula's value is set when the simulation starts; build with the distance
+        fixed = fixed_value(a.rest_length if a.kind == "spring" else a.length)
         if a.kind == "spring":
-            length = a.rest_length if a.rest_length >= 0 else dist
+            length = fixed if fixed is not None and fixed >= 0 else dist
             attrs = f'stiffness="{a.stiffness:.9g}" damping="{a.damping:.9g}" springlength="{length:.9g}"'
         elif a.kind == "rope":
-            length = a.length if a.length >= 0 else dist
+            length = fixed if fixed is not None and fixed >= 0 else dist
             attrs = f'limited="true" range="0 {max(length, 1e-6):.9g}" damping="{a.damping:.9g}"'
         elif a.kind == "rod":
-            length = a.length if a.length >= 0 else dist
+            length = fixed if fixed is not None and fixed >= 0 else dist
             attrs = ""
             # MuJoCo holds (length - length at start) at polycoef[0]
             equalities.append(
@@ -192,7 +243,8 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
         else:
             raise SceneError(f"{a.name}: unknown attachment kind '{a.kind}'")
         tendons.append(f'<spatial name="t_{a.id}" width="0.005" {attrs}>{path}</spatial>')
-        c = _Constraint(a, a.body_a, a.body_b, np.zeros(3), np.zeros(3), length=length)
+        c = _Constraint(a, a.body_a, a.body_b, np.zeros(3), np.zeros(3), length=length,
+                        start_distance=dist)
         constraints.append(c)
 
     for b in scene.bodies:
@@ -200,8 +252,12 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
 
     ground = ""
     if s.ground:
+        # a slab rather than a plane: MuJoCo planes are infinite, and bodies should be
+        # able to fall off the edge that is drawn
+        half = max(s.ground_size, 0.01) / 2
         ground = (
-            f'<geom name="ground" type="plane" size="0 0 1" '
+            f'<geom name="ground" type="box" size="{half:.9g} {half:.9g} {GROUND_DEPTH / 2:.9g}" '
+            f'pos="0 0 {-GROUND_DEPTH / 2:.9g}" '
             f'friction="{s.ground_friction:.9g} 0.005 0.0001" rgba="0.8 0.8 0.8 1"/>'
         )
     # Stiff joints: MuJoCo's default constraints are soft enough to sag visibly.
@@ -266,6 +322,9 @@ class Readout:
     motor_speed: float = 0.0
     ends: tuple[np.ndarray, np.ndarray] | None = None  # spring/rope/rod end points
     axis: np.ndarray | None = None  # pin axis in world axes
+    angle: float = 0.0  # pin: turn since the start, degrees
+    stalled: bool = False  # pin motor held at its torque limit
+    target: float | None = None  # pin motor's target (rad/s or °) or a length's target
 
 
 class Simulation:
@@ -291,21 +350,175 @@ class Simulation:
             if a.kind in ("spring", "rope", "rod"):
                 c.tendon_id = m.tendon(f"t_{a.id}").id
 
-        self._loads: list[tuple[Load, LoadSignal]] = []
-        for ld in self.scene.loads:
-            if self.scene.body(ld.body) is None:
-                raise SceneError(f"{ld.name}: refers to a body that no longer exists")
-            self._loads.append((ld, LoadSignal(ld)))
-        self._motor_codes = {}
         self._pending_impulses: set[str] = set()
         self._fired: set[str] = set()
         self._load_values: dict[str, float] = {}
         self._load_vectors: dict[str, np.ndarray] = {}  # world vectors, for arrows
         self._motor_values: dict[str, tuple[float, float]] = {}
+        self._motor_state: dict[str, tuple[bool, float | None]] = {}  # stalled, target
         self._drag_values: dict[str, tuple[float, float, float]] = {}  # |F|, Cd, A
+        self._readouts: dict[str, Readout] = {}
+        self._readouts_at = -1.0
 
         mujoco.mj_forward(self.model, self.data)
+        # where each pin starts: body1's orientation relative to body2, and the axis in
+        # body2's frame; angles are measured from here and unwrapped every step
+        self._pin_start: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._pin_angles: dict[str, float] = {}
+        for c in self._constraints:
+            if c.attachment.kind == "pin":
+                q0 = self._relative_rotation(c)
+                self._pin_start[c.attachment.id] = (q0, q0 @ c.axis1)
+                self._pin_angles[c.attachment.id] = 0.0
+
+        try:
+            self._setup_formulas()
+        except FormulaError as exc:
+            raise SceneError(str(exc)) from None
+        from physics_sim.freedom import analyse_model
+
+        self.freedom = analyse_model(self.scene, self.model, self.data, self._constraints)
+        if self.freedom.conflicts:
+            raise SceneError("\n\n".join(self.freedom.conflicts.values()))
+        self._apply_forces(peek=True)  # sets lengths and motor targets for t = 0
+        mujoco.mj_forward(self.model, self.data)
         self._readouts = self._compute_readouts()
+
+    # ---- formulas
+
+    def _setup_formulas(self) -> None:
+        ev = self.ev = Evaluator(self.model.opt.timestep)
+        sc = self.scene
+        for b in sc.bodies:
+            ev.add_item(b.name, "body", lambda q, bid=b.id: self._body_reading(bid, q))
+        for a in sc.attachments:
+            ev.add_item(a.name, a.kind, lambda q, aid=a.id: self._attachment_reading(aid, q))
+        for ld in sc.loads:
+            ev.add_item(ld.name, "load", lambda q, lid=ld.id: self._load_values.get(lid, 0.0))
+        for v in sc.variables:
+            ev.add_variable(v.name, v.value, formula=v.kind == "formula")
+        formulas = {v.name: v.formula for v in sc.variables if v.kind == "formula"}
+        self._var_order = [(n, ev.compile(formulas[n], n)) for n in order_formulas(ev, formulas)]
+
+        self._loads: list[tuple[Load, LoadSignal]] = []
+        for ld in sc.loads:
+            if sc.body(ld.body) is None:
+                raise SceneError(f"{ld.name}: refers to a body that no longer exists")
+            self._loads.append((ld, LoadSignal(ld, ev)))
+
+        # attachment fields that hold formulas: (attachment id, field) -> code
+        self._driven: dict[tuple[str, str], object] = {}
+        for c in self._constraints:
+            a = c.attachment
+            for name in DRIVEN_FIELDS.get(a.kind, ()):
+                value = getattr(a, name)
+                if is_formula(value):
+                    self._driven[a.id, name] = ev.compile(value, f"{a.name} {name.replace('_', ' ')}")
+                else:
+                    setattr(a, name, float(value))
+
+    def _value(self, a: Attachment, name: str) -> float:
+        code = self._driven.get((a.id, name))
+        return self.ev.eval(code) if code is not None else float(getattr(a, name))
+
+    def is_driven(self, attachment_id: str, name: str) -> bool:
+        return (attachment_id, name) in self._driven
+
+    def variables(self) -> dict[str, float]:
+        """Every variable's value now."""
+        return {v.name: float(self.ev.ns[v.name]) for v in self.scene.variables}
+
+    def set_parameter(self, name: str, value: float) -> None:
+        """Change a parameter while running; formulas use it from the next step."""
+        v = next((v for v in self.scene.variables if v.name == name), None)
+        if v is None or v.kind != "parameter":
+            raise KeyError(f"no parameter called '{name}'")
+        v.value = float(value)
+        self.ev.ns[name] = float(value)
+
+    def _body_reading(self, body_id: str, q: str) -> float:
+        pos, rot = self.body_pose(body_id)
+        if q in ("x", "y", "z"):
+            return float(pos["xyz".index(q)])
+        if q in ("rx", "ry", "rz"):
+            return float(matrix_to_euler_xyz(rot)["xyz".index(q[1])])
+        if q == "drag":
+            return self.air_drag(body_id)[0]
+        vel = self._velocity(body_id) if self._is_moving(body_id) else np.zeros(6)
+        if q == "speed":
+            return float(np.linalg.norm(vel[3:]))
+        if q in ("vx", "vy", "vz"):
+            return float(vel[3 + "xyz".index(q[1])])
+        return float(vel["xyz".index(q[1])])  # wx, wy, wz
+
+    def _attachment_reading(self, attachment_id: str, q: str) -> float:
+        c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
+        if c is None:
+            return 0.0  # not simulated (both ends fixed)
+        if q == "angle":
+            return math.degrees(self._pin_angles.get(attachment_id, 0.0))
+        if q == "speed":
+            return self._pin_speed(c)
+        if q == "L0":
+            return c.start_distance
+        if self._readouts_at != self.time:
+            self._readouts = self._compute_readouts()
+        r = self._readouts[attachment_id]
+        if q in ("Fx", "Fy", "Fz"):
+            return float(r.force["xyz".index(q[1])])
+        if q in ("Mx", "My", "Mz"):
+            return float(r.torque["xyz".index(q[1])])
+        return {"F": float(np.linalg.norm(r.force)), "M": float(np.linalg.norm(r.torque)),
+                "torque": self._motor_values.get(attachment_id, (0.0, 0.0))[0],
+                "tension": r.tension, "length": r.length}[q]
+
+    def _relative_rotation(self, c: _Constraint) -> np.ndarray:
+        """Body1's orientation in body2's frame."""
+        r1 = self.body_pose(c.body1)[1]
+        r2 = self.body_pose(c.body2)[1] if c.body2 is not None else np.eye(3)
+        return r2.T @ r1
+
+    def _update_pin_angle(self, c: _Constraint) -> None:
+        q0, axis2 = self._pin_start[c.attachment.id]
+        delta = self._relative_rotation(c) @ q0.T  # turn since the start, body2's frame
+        sin = 0.5 * float(np.dot([delta[2, 1] - delta[1, 2], delta[0, 2] - delta[2, 0],
+                                  delta[1, 0] - delta[0, 1]], axis2))
+        cos = 0.5 * (float(np.trace(delta)) - 1.0)
+        raw = math.atan2(sin, cos)
+        prev = self._pin_angles[c.attachment.id]
+        step = (raw - prev + math.pi) % (2 * math.pi) - math.pi
+        self._pin_angles[c.attachment.id] = prev + step
+
+    def _pin_speed(self, c: _Constraint) -> float:
+        """Body1's turning speed relative to body2 about the pin axis (rad/s)."""
+        _, rot = self.body_pose(c.body1)
+        axis = rot @ c.axis1
+        return float((self._velocity(c.body1)[:3] - self._velocity(c.body2)[:3]) @ axis)
+
+    def _update_formulas(self) -> None:
+        self.ev.set_time(self.time)
+        for c in self._constraints:
+            if c.attachment.kind == "pin":
+                self._update_pin_angle(c)
+        for name, code in self._var_order:
+            self.ev.ns[name] = self.ev.eval(code)
+
+    def _set_lengths(self) -> None:
+        """Move spring rest lengths, rope and rod lengths that follow formulas."""
+        m = self.model
+        for c in self._constraints:
+            a = c.attachment
+            field_name = "rest_length" if a.kind == "spring" else "length"
+            if (a.id, field_name) not in self._driven:
+                continue
+            length = max(self._value(a, field_name), 1e-6)
+            c.length = length
+            if a.kind == "spring":
+                m.tendon_lengthspring[c.tendon_id] = (length, length)
+            elif a.kind == "rope":
+                m.tendon_range[c.tendon_id] = (0.0, length)
+            else:  # rod: MuJoCo holds (length - length at the start)
+                m.eq_data[c.eq_ids[0], 0] = length - c.start_distance
 
     # ---- state
 
@@ -337,12 +550,15 @@ class Simulation:
         self._pending_impulses.add(load_id)
 
     def step(self, n: int = 1) -> None:
-        for _ in range(n):
-            self._apply_forces()
-            mujoco.mj_step(self.model, self.data)
-        # Recompute velocities and constraint forces for the state we have now,
-        # so readouts and samples belong to the current time.
-        self._apply_forces(peek=True)
+        try:
+            for _ in range(n):
+                self._apply_forces()
+                mujoco.mj_step(self.model, self.data)
+            # Recompute velocities and constraint forces for the state we have now,
+            # so readouts and samples belong to the current time.
+            self._apply_forces(peek=True)
+        except FormulaError as exc:
+            raise SceneError(str(exc)) from None
         mujoco.mj_forward(self.model, self.data)
         self._readouts = self._compute_readouts()
 
@@ -360,6 +576,8 @@ class Simulation:
         d, s, t = self.data, self.scene.settings, self.time
         d.xfrc_applied[:] = 0
         dt = self.model.opt.timestep
+        self._update_formulas()
+        self._set_lengths()
 
         for ld, signal in self._loads:
             pos, rot = self.body_pose(ld.body)
@@ -404,13 +622,23 @@ class Simulation:
                 continue
             _, rot = self.body_pose(c.body1)
             axis = rot @ c.axis1
-            rel = float((self._velocity(c.body1)[:3] - self._velocity(c.body2)[:3]) @ axis)
-            if a.motor == "speed":
-                torque = a.motor_gain * (a.motor_speed - rel)
-                torque = max(-a.motor_torque, min(a.motor_torque, torque))
+            rel = self._pin_speed(c)
+            stalled, target = False, None
+            if a.motor in ("speed", "angle"):
+                cap = abs(self._value(a, "motor_torque"))
+                if a.motor == "speed":
+                    target = self._value(a, "motor_speed")
+                    want = a.motor_gain * (target - rel)
+                else:  # a servo: spring towards the target angle, damped
+                    target = self._value(a, "motor_angle")
+                    error = math.radians(target) - self._pin_angles[a.id]
+                    want = a.servo_stiffness * error - a.servo_damping * rel
+                torque = max(-cap, min(cap, want))
+                stalled = abs(want) > cap * 1.0001
             else:
-                torque = a.motor_torque
+                torque = self._value(a, "motor_torque")
             self._motor_values[a.id] = (torque, rel)
+            self._motor_state[a.id] = (stalled, target)
             self._add_torque(c.body1, torque * axis)
             self._add_torque(c.body2, -torque * axis)
 
@@ -467,6 +695,8 @@ class Simulation:
                     # moment about the anchor (the free joint's torque acts about the body origin)
                     r.torque = rot @ gen[3:] + np.cross(pos - r.point, r.force)
                 r.motor_torque, r.motor_speed = self._motor_values.get(a.id, (0.0, 0.0))
+                r.stalled, r.target = self._motor_state.get(a.id, (False, None))
+                r.angle = math.degrees(self._pin_angles.get(a.id, 0.0))
             else:
                 tid = c.tendon_id
                 r.length = float(d.ten_length[tid])
@@ -483,6 +713,7 @@ class Simulation:
                 else:
                     r.tension = -float(sum(d.efc_force[i] for i in eq_rows.get(c.eq_ids[0], [])))
             out[a.id] = r
+        self._readouts_at = self.time
         return out
 
     def _constraint_jacobian(self) -> np.ndarray:
@@ -513,21 +744,35 @@ class Simulation:
 
     # ---- recording
 
-    def channel_names(self) -> list[str]:
-        names = ["t"]
+    def channels(self) -> list[tuple[str, str]]:
+        """(name, unit) of every recorded quantity, in the order of :meth:`sample`."""
+        out = [("t", "s")]
+        body_units = (("x", "m"), ("y", "m"), ("z", "m"), ("vx", "m/s"), ("vy", "m/s"),
+                      ("vz", "m/s"), ("speed", "m/s"), ("wx", "rad/s"), ("wy", "rad/s"),
+                      ("wz", "rad/s"), ("drag", "N"))
         for b in self._moving:
-            names += [f"{b.name} {k}" for k in
-                      ("x", "y", "z", "vx", "vy", "vz", "speed", "wx", "wy", "wz", "drag")]
+            out += [(f"{b.name} {k}", u) for k, u in body_units]
         for c in self._constraints:
             a = c.attachment
             if a.kind in ("pin", "weld"):
-                names += [f"{a.name} {k}" for k in ("Fx", "Fy", "Fz", "|F|", "|M|")]
+                out += [(f"{a.name} {k}", "N") for k in ("Fx", "Fy", "Fz", "|F|")]
+                out.append((f"{a.name} |M|", "N·m"))
+                if a.kind == "pin":
+                    out.append((f"{a.name} angle", "°"))
                 if a.motor != "none" and a.kind == "pin":
-                    names += [f"{a.name} motor torque", f"{a.name} motor speed"]
+                    out += [(f"{a.name} motor torque", "N·m"), (f"{a.name} motor speed", "rad/s")]
             else:
-                names += [f"{a.name} tension", f"{a.name} length"]
-        names += [f"{ld.name} value" for ld, _ in self._loads]
-        return names
+                out += [(f"{a.name} tension", "N"), (f"{a.name} length", "m")]
+        units = {"force": "N", "torque": "N·m", "impulse": "N·s"}
+        out += [(f"{ld.name} value", units[ld.kind]) for ld, _ in self._loads]
+        out += [(v.name, v.unit) for v in self.scene.variables]
+        return out
+
+    def channel_names(self) -> list[str]:
+        return [n for n, _ in self.channels()]
+
+    def channel_units(self) -> list[str]:
+        return [u for _, u in self.channels()]
 
     def sample(self) -> list[float]:
         row = [self.time]
@@ -540,20 +785,27 @@ class Simulation:
             a, r = c.attachment, self._readouts[c.attachment.id]
             if a.kind in ("pin", "weld"):
                 row += [*r.force, float(np.linalg.norm(r.force)), float(np.linalg.norm(r.torque))]
+                if a.kind == "pin":
+                    row.append(r.angle)
                 if a.motor != "none" and a.kind == "pin":
                     row += [r.motor_torque, r.motor_speed]
             else:
                 row += [r.tension, r.length]
         row += [self._load_values.get(ld.id, 0.0) for ld, _ in self._loads]
+        row += list(self.variables().values())
         return [float(v) for v in row]
 
 
 class Recorder:
     """Keeps sampled channels in memory and writes them to CSV."""
 
-    def __init__(self, names: list[str]):
+    def __init__(self, names: list[str], units: list[str] | None = None):
         self.names = names
+        self.units = units or [""] * len(names)
         self.rows: list[list[float]] = []
+
+    def unit(self, name: str) -> str:
+        return self.units[self.names.index(name)]
 
     def add(self, row: list[float]) -> None:
         self.rows.append(row)
@@ -565,5 +817,7 @@ class Recorder:
     def save_csv(self, path: str | Path) -> None:
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(self.names)
+            # units in brackets, so a spreadsheet (or this app's table import) shows them
+            w.writerow([f"{n} [{u}]" if u else n for n, u in zip(self.names, self.units,
+                                                                  strict=True)])
             w.writerows(self.rows)
