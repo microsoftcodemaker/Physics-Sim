@@ -2,11 +2,12 @@
 
 Every attachment that holds something exactly (pin, weld, rod) is a set of
 equations on the bodies' velocities: one row each in MuJoCo's constraint Jacobian.
-A *drive* that sets a motion outright (a pin motor in speed or angle mode, or a rod
-whose length follows a formula) is one more row. The drive is allowed when its row
-adds something new: when the rank of the stacked rows goes up. If the rank stays
-the same, the attachments (or another drive) already decide that motion and the
-drive would fight them.
+A *drive* that sets a motion outright (a pin motor in speed or angle mode, a rod
+whose length follows a formula, or a body driven along a path) adds rows: one for a
+motor or rod, six for a driven body (three if only its position is driven). The
+drive is allowed when all of its rows add something new: when the rank of the
+stacked rows goes up by the drive's own rank. Otherwise the attachments (or another
+drive) already decide some of that motion and the drive would fight them.
 
 Ropes only pull, and springs and plain forces only push, so none of them can
 conflict with anything; they are left out. The check is made at the pose the scene
@@ -22,7 +23,7 @@ import mujoco
 import numpy as np
 
 from physics_sim.expressions import is_formula
-from physics_sim.scene import Scene
+from physics_sim.scene import Body, Scene
 
 HARD_MOTOR_MODES = ("speed", "angle")
 
@@ -35,28 +36,28 @@ class BodyFreedom:
     held_by: list[str] = field(default_factory=list)  # names of what holds it
     driven_by: list[str] = field(default_factory=list)  # names of drives that move it
     fixed: bool = False
+    left: int = 6  # ways still free once the drives are counted
 
     def summary(self) -> str:
         if self.fixed:
             return "Fixed in place"
+        held = " · held by " + ", ".join(self.held_by) if self.held_by else ""
+        if self.driven_by:  # what the drives leave is what matters
+            left = f"{self.left} of 6 ways left free" if self.left else "nothing left free"
+            return f"Driven by {', '.join(self.driven_by)}: {left}{held}"
         if self.free == 6:
-            text = "Free: all 6 ways"
-        elif self.free == 0:
-            text = "Held still"
-        else:
-            text = f"{self.free} of 6 ways"
-            if self.slides + self.turns == self.free:
-                parts = []
-                if self.slides:
-                    parts.append(f"slides {self.slides}")
-                if self.turns:
-                    parts.append(f"turns about {self.turns} axis" + ("es" if self.turns > 1 else ""))
-                text += " (" + ", ".join(parts) + ")" if parts else ""
-        if self.held_by:
-            text += " · held by " + ", ".join(self.held_by)
-        if self.driven_by:
-            text += " · driven by " + ", ".join(self.driven_by)
-        return text
+            return "Free: all 6 ways"
+        if self.free == 0:
+            return "Held still" + held
+        text = f"{self.free} of 6 ways"
+        if self.slides + self.turns == self.free:
+            parts = []
+            if self.slides:
+                parts.append(f"slides {self.slides}")
+            if self.turns:
+                parts.append(f"turns about {self.turns} axis" + ("es" if self.turns > 1 else ""))
+            text += " (" + ", ".join(parts) + ")"
+        return text + held
 
 
 @dataclass
@@ -139,8 +140,15 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
 
     # what holds things exactly: attachment name -> rows
     holds: dict[str, np.ndarray] = {}
-    drives: list[tuple[str, str, np.ndarray]] = []  # (attachment id, label, row)
+    # (item id, label, rows): driven bodies first, as the supports everything else rests on
+    drives: list[tuple[str, str, np.ndarray]] = []
     pin_rows: dict[str, np.ndarray] = {}
+    for b in scene.bodies:
+        if b.driven and not b.fixed:
+            eq = model.equality(f"d_{b.id}").id
+            rows = eq_rows.get(eq, [])
+            if rows:
+                drives.append((b.id, f"{b.name}'s path", jac[rows].copy()))
     for c in constraints:
         a = c.attachment
         if a.kind in ("pin", "weld") or (a.kind == "rod" and not is_formula(a.length)):
@@ -159,28 +167,27 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
             pin_rows[a.id] = row
             if a.motor in HARD_MOTOR_MODES:
                 label = a.name if a.name.lower().endswith("motor") else f"{a.name} motor"
-                drives.append((a.id, label, row))
+                drives.append((a.id, label, row[None]))
         elif a.kind == "rod" and is_formula(a.length):
             # the rod's own equality row is d(length)/d(motion): exactly the drive's row
             rows = [r for eq in c.eq_ids for r in eq_rows.get(eq, [])]
             if rows:
-                drives.append((a.id, f"{a.name} length", jac[rows[0]].copy()))
+                drives.append((a.id, f"{a.name} length", jac[rows[:1]].copy()))
 
     # keys: attachment names for what holds, ("drive", label) for drives
-    def blockers(row, held: dict) -> list:
-        """Names whose removal (one at a time) would free the row's motion."""
-        names = []
-        for name in held:
-            rest = _stack([v for k, v in held.items() if k != name])
-            if _rank(_stack([rest, row[None]])) > _rank(rest):
-                names.append(name)
-        return names
+    def free_for(rows, base) -> bool:
+        """Whether every motion the rows set is left free by base."""
+        return _rank(_stack([base, rows])) - _rank(base) == _rank(rows)
 
-    def check(row, held, own: str = "") -> str | None:
-        base = _stack(list(held.values()))
-        if _rank(_stack([base, row[None]])) > _rank(base):
+    def blockers(rows, held: dict) -> list:
+        """Names whose removal (one at a time) would free the rows' motion."""
+        return [name for name in held
+                if free_for(rows, _stack([v for k, v in held.items() if k != name]))]
+
+    def check(rows, held, own: str = "") -> str | None:
+        if free_for(rows, _stack(list(held.values()))):
             return None
-        names = [n for n in blockers(row, held) if n != own]
+        names = [n for n in blockers(rows, held) if n != own]
         driving = [n[1] for n in names if isinstance(n, tuple)]
         holding = [n for n in names if not isinstance(n, tuple)]
         if driving:  # the root cause, from where the user stands
@@ -192,11 +199,17 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
     held = dict(holds)
     accepted: dict[str, np.ndarray] = {}  # drive label -> row
     names = {c.attachment.id: c.attachment.name for c in constraints}
-    for aid, label, row in drives:
-        why = check(row, held, names[aid])
+    for aid, label, rows in drives:
+        why = check(rows, held, names.get(aid, ""))
         if why is None:
-            held["drive", label] = row[None]
-            accepted[label] = row[None]
+            held["drive", label] = rows
+            accepted[label] = rows
+        elif isinstance(scene.item(aid), Body):
+            out.conflicts[aid] = (
+                f"{label} cannot move it: some of that motion is already {why}. Remove what "
+                "holds it" + (", or turn off Drive rotation if only its turning is held."
+                              if scene.item(aid).drive_rotation else ".")
+            )
         else:
             name = names[aid]
             what = "length change" if label == f"{name} length" else "turn"
@@ -213,7 +226,7 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
             continue
         label = next((lbl for a2, lbl, _ in drives if a2 == aid), None)
         others = {k: v for k, v in held.items() if k != ("drive", label)}
-        why = check(row, others, names[aid])
+        why = check(row[None], others, names[aid])
         out.drivable[aid] = None if why is None else f"This turn is already {why}."
 
     # each body's freedom under the attachments, then with the drives
@@ -236,7 +249,8 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
         bf = BodyFreedom(_rank(block), _rank(block[:3]), _rank(block[3:]))
         if bf.free < 6:
             bf.held_by = sorted(set(touches.get(b.id, [])))
-        if _rank(n_every[d]) < bf.free:
+        bf.left = _rank(n_every[d])
+        if bf.left < bf.free:
             for label, row in accepted.items():
                 if _rank(_nullspace(_stack([static, row]), nv)[d]) < bf.free:
                     bf.driven_by.append(label)

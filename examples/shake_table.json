@@ -1,0 +1,293 @@
+{
+  "format": "physics-sim",
+  "version": 1,
+  "bodies": [
+    {
+      "name": "Table",
+      "shape": "box",
+      "size": [
+        1.2,
+        0.8,
+        0.1
+      ],
+      "position": [
+        0,
+        0,
+        0.05
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 40.0,
+      "fixed": false,
+      "friction": 0.8,
+      "color": "#9AA3AD",
+      "auto_drag": true,
+      "driven": true,
+      "path": [
+        "amp*smoothstep(t, 0, 1)*sin(2*pi*freq*t)",
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
+      "drag_coefficient": 1.0,
+      "id": "335af66b"
+    },
+    {
+      "name": "Tower",
+      "shape": "box",
+      "size": [
+        0.15,
+        0.15,
+        0.8
+      ],
+      "position": [
+        -0.3,
+        0,
+        0.5
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 3.0,
+      "fixed": false,
+      "friction": 0.8,
+      "color": "#F58518",
+      "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
+      "drag_coefficient": 1.0,
+      "id": "37a555e1"
+    },
+    {
+      "name": "Post",
+      "shape": "box",
+      "size": [
+        0.06,
+        0.06,
+        1.0
+      ],
+      "position": [
+        0.4,
+        0,
+        0.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 2.0,
+      "fixed": false,
+      "friction": 0.8,
+      "color": "#5B6670",
+      "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
+      "drag_coefficient": 1.0,
+      "id": "49a3ec5b"
+    },
+    {
+      "name": "Lamp",
+      "shape": "sphere",
+      "size": [
+        0.06,
+        0.0,
+        0.0
+      ],
+      "position": [
+        0.4,
+        0,
+        0.6
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "mass": 0.5,
+      "fixed": false,
+      "friction": 0.8,
+      "color": "#E45756",
+      "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
+      "drag_coefficient": 1.0,
+      "id": "913cdaf8"
+    }
+  ],
+  "attachments": [
+    {
+      "name": "Post base",
+      "kind": "weld",
+      "body_a": "335af66b",
+      "body_b": "49a3ec5b",
+      "point_a": [
+        0.4,
+        0,
+        0.05
+      ],
+      "point_b": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "stiffness": 500.0,
+      "damping": 5.0,
+      "rest_length": -1.0,
+      "length": -1.0,
+      "motor": "none",
+      "motor_speed": 1.0,
+      "motor_torque": 10.0,
+      "motor_gain": 5.0,
+      "motor_angle": 0.0,
+      "servo_stiffness": 50.0,
+      "servo_damping": 5.0,
+      "motor_on": true,
+      "id": "decf602d"
+    },
+    {
+      "name": "Cord",
+      "kind": "rope",
+      "body_a": "49a3ec5b",
+      "body_b": "913cdaf8",
+      "point_a": [
+        0,
+        0,
+        0.5
+      ],
+      "point_b": [
+        0,
+        0,
+        0.06
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "stiffness": 500.0,
+      "damping": 5.0,
+      "rest_length": -1.0,
+      "length": -1.0,
+      "motor": "none",
+      "motor_speed": 1.0,
+      "motor_torque": 10.0,
+      "motor_gain": 5.0,
+      "motor_angle": 0.0,
+      "servo_stiffness": 50.0,
+      "servo_damping": 5.0,
+      "motor_on": true,
+      "id": "ecbef72d"
+    }
+  ],
+  "loads": [],
+  "variables": [
+    {
+      "name": "amp",
+      "kind": "parameter",
+      "value": 0.025,
+      "formula": "0",
+      "unit": "m",
+      "lo": 0.0,
+      "hi": 0.08,
+      "id": "380852db"
+    },
+    {
+      "name": "freq",
+      "kind": "parameter",
+      "value": 2.0,
+      "formula": "0",
+      "unit": "Hz",
+      "lo": 0.2,
+      "hi": 5.0,
+      "id": "ca2d8396"
+    },
+    {
+      "name": "table_accel",
+      "kind": "formula",
+      "value": 0.0,
+      "formula": "amp*(2*pi*freq)**2*smoothstep(t, 0, 1)",
+      "unit": "m/s\u00b2",
+      "lo": 0.0,
+      "hi": 10.0,
+      "id": "a9f4658c"
+    }
+  ],
+  "rules": [
+    {
+      "name": "Tower falls",
+      "condition": "abs(Tower.ry) > 45",
+      "actions": [
+        {
+          "kind": "pause",
+          "target": "",
+          "value": "0"
+        }
+      ],
+      "repeat": false,
+      "enabled": true,
+      "id": "0d37584f"
+    }
+  ],
+  "settings": {
+    "gravity": [
+      0.0,
+      0.0,
+      -9.81
+    ],
+    "air_density": 1.225,
+    "linear_drag": 0.0,
+    "angular_drag": 0.0,
+    "timestep": 0.001,
+    "ground": true,
+    "ground_size": 4.0,
+    "ground_friction": 0.8,
+    "grid": 0.1,
+    "arrow_scale": 0.0
+  }
+}

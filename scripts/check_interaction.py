@@ -369,7 +369,8 @@ def variables() -> None:
     arm = next(b for b in win.scene.bodies if b.name == "Arm")
     win.select(arm.id)
     app.processEvents()
-    check(any("driven by Slew motor" in w.text() for w in win.props.findChildren(QLabel)),
+    check(any("driven by slew motor" in w.text().lower()
+              for w in win.props.findChildren(QLabel)),
           "the arm's Can move line names the motor driving it")
     win.toggle_run()
     for _ in range(180):
@@ -427,6 +428,33 @@ def rules() -> None:
           "Reset brings the rope back and makes rules editable")
 
 
+def paths() -> None:
+    """A driven table shakes; the tower topples and a rule pauses; the path force is plotted."""
+    from PySide6.QtWidgets import QCheckBox
+
+    win.dirty = False
+    win.open_path(ROOT / "examples" / "shake_table.json")
+    table = next(b for b in win.scene.bodies if b.name == "Table")
+    win.select(table.id)
+    app.processEvents()
+    follow = next(c for c in win.props.findChildren(QCheckBox) if c.text() == "Follow a path")
+    check(follow.isChecked(), "the table is set to follow a path")
+    check(any(w.text().startswith("Driven by Table's path")
+              for w in win.props.findChildren(QLabel)), "Can move says the path drives it")
+    win.toggle_run()
+    for _ in range(400):
+        if not win.running:
+            break
+        win._advance()
+    check(not win.running and 1.5 < win.sim.time < 4, f"the tower toppled and the rule paused "
+          f"the run at t = {win.sim.time:.2f} s")
+    check("path F" in win.props.readout.text(), "the readout gives the force the path needs")
+    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
+    check("Table drive |F| [N]" in names, "the path force can be plotted")
+    shot("shake_table")
+    win.reset_sim()
+
+
 def main() -> int:
     def run():
         try:
@@ -435,6 +463,7 @@ def main() -> int:
             time_loads()
             variables()
             rules()
+            paths()
         except Exception:  # noqa: BLE001
             failures.append(traceback.format_exc())
             print(failures[-1])

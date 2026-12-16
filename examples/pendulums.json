@@ -25,8 +25,20 @@
       "friction": 0.8,
       "color": "#4C78A8",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "8f7ff497"
+      "id": "b6f8f140"
     },
     {
       "name": "Bob",
@@ -51,15 +63,27 @@
       "friction": 0.8,
       "color": "#F58518",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "41d7e015"
+      "id": "0d33d5ce"
     }
   ],
   "attachments": [
     {
       "name": "Pivot",
       "kind": "pin",
-      "body_a": "8f7ff497",
+      "body_a": "b6f8f140",
       "body_b": null,
       "point_a": [
         0.5,
@@ -88,13 +112,13 @@
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
       "motor_on": true,
-      "id": "b12fe83e"
+      "id": "7f928af8"
     },
     {
       "name": "Rope",
       "kind": "rope",
       "body_a": null,
-      "body_b": "41d7e015",
+      "body_b": "0d33d5ce",
       "point_a": [
         0.8,
         0,
@@ -122,14 +146,14 @@
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
       "motor_on": true,
-      "id": "69c358a7"
+      "id": "f09f6147"
     }
   ],
   "loads": [
     {
       "name": "Kick",
       "kind": "impulse",
-      "body": "8f7ff497",
+      "body": "b6f8f140",
       "point": [
         -0.5,
         0,
@@ -150,12 +174,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "307ecb41"
+      "id": "9d619889"
     },
     {
       "name": "Push",
       "kind": "impulse",
-      "body": "41d7e015",
+      "body": "0d33d5ce",
       "point": [
         0.0,
         0.0,
@@ -176,7 +200,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "79d63bf2"
+      "id": "1ec67935"
     }
   ],
   "variables": [],

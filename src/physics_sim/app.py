@@ -588,6 +588,10 @@ class MainWindow(QMainWindow):
                 f"velocity  {fmt(vel[3:])} m/s   |v| {np.linalg.norm(vel[3:]):.3f}",
                 f"ang. vel  {fmt(vel[:3])} rad/s",
             ]
+            if item.driven and not item.fixed:
+                df, dm = sim.drive_force(item.id)
+                lines += [f"path F  {fmt(df)} N   |F| {np.linalg.norm(df):.3f}",
+                          f"path M  {fmt(dm)} N·m   |M| {np.linalg.norm(dm):.3f}"]
             force, cd, area = sim.air_drag(item.id)
             if self.scene.settings.air_density > 0:
                 lines.append(f"air drag  {force:.3f} N   (Cd {cd:.2f}, A {area:.4g} m²)")

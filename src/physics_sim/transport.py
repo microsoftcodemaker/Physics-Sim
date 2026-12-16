@@ -87,8 +87,12 @@ class TransportBar(QFrame):
         self.clock.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.clock.setToolTip("Simulated time")
         lay.addWidget(self.clock)
+        # short, with its room kept, so it fits narrow windows and doesn't shift the bar
         self.note = QLabel()
-        self.note.setStyleSheet("color: palette(placeholder-text);")
+        self.note.setStyleSheet("color: #E0A100; font-weight: 600;")
+        self.note.setToolTip("The computer can't keep up: simulated time is passing slower "
+                             "than real time. Results are unaffected.")
+        self.note.setMinimumWidth(self.note.fontMetrics().horizontalAdvance("slow") + 4)
         lay.addWidget(self.note)
 
         lay.addWidget(self._divider())
@@ -140,7 +144,7 @@ class TransportBar(QFrame):
         self.state.setStyleSheet(f"background: {bg}; color: {fg}; border-radius: 9px;"
                                  " padding: 1px 8px; font-weight: 600;")
         self.clock.setText(f"t = {t:.3f} s")
-        self.note.setText("slower than real time" if slow else "")
+        self.note.setText("slow" if slow else "")
 
     def speed_value(self) -> float:
         text = self.speed.currentText().replace("×", "").replace("x", "").strip()

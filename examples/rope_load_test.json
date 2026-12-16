@@ -25,8 +25,20 @@
       "friction": 0.8,
       "color": "#9AA3AD",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "49eee2f3"
+      "id": "35f64b8b"
     },
     {
       "name": "Weight",
@@ -51,16 +63,28 @@
       "friction": 0.8,
       "color": "#F58518",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "f136c893"
+      "id": "57940e09"
     }
   ],
   "attachments": [
     {
       "name": "Test rope",
       "kind": "rope",
-      "body_a": "49eee2f3",
-      "body_b": "f136c893",
+      "body_a": "35f64b8b",
+      "body_b": "57940e09",
       "point_a": [
         0,
         0,
@@ -88,14 +112,14 @@
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
       "motor_on": true,
-      "id": "bfaaf42b"
+      "id": "fa691f8a"
     }
   ],
   "loads": [
     {
       "name": "Pull",
       "kind": "force",
-      "body": "f136c893",
+      "body": "57940e09",
       "point": [
         0.0,
         0.0,
@@ -116,7 +140,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "48209b33"
+      "id": "5b27f606"
     }
   ],
   "variables": [
@@ -128,7 +152,7 @@
       "unit": "N",
       "lo": 50.0,
       "hi": 400.0,
-      "id": "a517f726"
+      "id": "007ea61c"
     }
   ],
   "rules": [
@@ -138,12 +162,12 @@
       "actions": [
         {
           "kind": "break",
-          "target": "bfaaf42b",
+          "target": "fa691f8a",
           "value": "0"
         },
         {
           "kind": "off",
-          "target": "48209b33",
+          "target": "5b27f606",
           "value": "0"
         },
         {
@@ -154,7 +178,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "aac55afe"
+      "id": "f8edf29c"
     }
   ],
   "settings": {

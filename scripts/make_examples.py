@@ -120,6 +120,32 @@ def rope_load_test() -> Scene:
     return s
 
 
+def shake_table() -> Scene:
+    """A driven table shaking a tall block and a hanging lamp; a rule pauses if it topples."""
+    s = Scene()
+    s.settings.ground_size = 4.0
+    table = s.add_body("box", position=[0, 0, 0.05], size=[1.2, 0.8, 0.1], mass=40.0)
+    table.name, table.color = "Table", "#9AA3AD"
+    table.driven = True
+    table.path = ["amp*smoothstep(t, 0, 1)*sin(2*pi*freq*t)", 0.0, 0.0]
+    tower = s.add_body("box", position=[-0.3, 0, 0.5], size=[0.15, 0.15, 0.8], mass=3.0)
+    tower.name = "Tower"
+    post = s.add_body("box", position=[0.4, 0, 0.6], size=[0.06, 0.06, 1.0], mass=2.0)
+    post.name, post.color = "Post", "#5B6670"
+    s.add_attachment("weld", body_a=table.id, point_a=[0.4, 0, 0.05], body_b=post.id
+                     ).name = "Post base"
+    lamp = s.add_body("sphere", position=[0.4, 0, 0.6], mass=0.5)
+    lamp.name, lamp.size[0] = "Lamp", 0.06
+    s.add_attachment("rope", body_a=post.id, point_a=[0, 0, 0.5], body_b=lamp.id,
+                     point_b=[0, 0, 0.06]).name = "Cord"
+    s.add_variable("parameter", name="amp", value=0.025, lo=0.0, hi=0.08, unit="m")
+    s.add_variable("parameter", name="freq", value=2.0, lo=0.2, hi=5.0, unit="Hz")
+    s.add_variable("formula", name="table_accel", unit="m/s²",
+                   formula="amp*(2*pi*freq)**2*smoothstep(t, 0, 1)")
+    s.add_rule(name="Tower falls", condition="abs(Tower.ry) > 45", actions=[Action("pause")])
+    return s
+
+
 def four_bar() -> Scene:
     s = Scene()
     o2, o4 = np.array([0.0, 1.0]), np.array([1.0, 1.0])
@@ -189,7 +215,7 @@ def cart_push() -> Scene:
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push,
-               controlled_crane, rope_load_test):
+               controlled_crane, rope_load_test, shake_table):
         fn().save(OUT / f"{fn.__name__}.json")
         print("wrote", fn.__name__)
 

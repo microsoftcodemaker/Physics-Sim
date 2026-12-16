@@ -71,7 +71,8 @@ class SceneTree(QTreeWidget):
             self.addTopLevelItem(top)
             for it in items:
                 if isinstance(it, Body):
-                    label = f"{it.name}  ·  {it.shape}{'  (fixed)' if it.fixed else ''}"
+                    tag = "  (fixed)" if it.fixed else "  (driven)" if it.driven else ""
+                    label = f"{it.name}  ·  {it.shape}{tag}"
                 elif isinstance(it, Attachment):
                     label = f"{it.name}  ·  {scene.body_name(it.body_a)} – {scene.body_name(it.body_b)}"
                 else:
@@ -103,6 +104,20 @@ class SceneTree(QTreeWidget):
 
 
 ERROR_STYLE = "color: #E45756;"
+PATH_PRESETS = (
+    ("Shake ±5 cm at 2 Hz", "0.05*sin(2*pi*2*t)"),
+    ("Shake, starting gently", "0.05*smoothstep(t, 0, 1)*sin(2*pi*2*t)"),
+    ("Sweep 1 → 5 Hz, ±2 cm", "0.02*sin(2*pi*(t + 0.4*t*t))"),
+    ("Ground shaking (decaying)", "0.03*smoothstep(t, 0, 0.3)*exp(-0.5*t)*sin(2*pi*3*t)"),
+    ("Move 1 m smoothly over 2 s", "smoothstep(t, 0, 2)"),
+    ("Constant 0.5 m/s", "0.5*t"),
+    ("Back and forth ±0.5 m every 4 s", "0.5*triangle(t, 4)"),
+)
+TURN_PRESETS = (
+    ("Turn 90° smoothly over 2 s", "90*smoothstep(t, 0, 2)"),
+    ("Rock ±10° at 0.5 Hz", "10*sin(2*pi*0.5*t)"),
+    ("Spin at 30 rpm", "180*t"),
+)
 FORMULA_TIP = ("A formula, worked out every step: e.g. 20*(target - Arm.angle), "
                "0.5 + 0.2*sin(t) or ramp(t, 1, 3). Use variables by name and readings such "
                "as Box1.vx; Insert reading (in Variables) adds one where the cursor is.")
@@ -465,6 +480,8 @@ class PropertyEditor(QWidget):
         self._vec(b, "rotation", "Rotation (°)", lo=-360, hi=360, decimals=1, step=5)
         self._float(b, "mass", "Mass", lo=1e-6, step=0.1, suffix="kg")
         self._bool(b, "fixed", "Fixed in place")
+        if not b.fixed:
+            self._path(b)
         free = self._freedom()
         if free is not None and b.id in free.bodies:
             can = QLabel(free.bodies[b.id].summary())
@@ -473,8 +490,14 @@ class PropertyEditor(QWidget):
             can.setToolTip("Independent ways this body can move, given what holds it exactly "
                            "(pins, welds, rods). Ropes and springs don't count: they only "
                            "pull or push. Drives (speed or angle motors, rods of changing "
-                           "length) may only use ways that are left.")
+                           "length, paths) may only use ways that are left.")
             self.form.addRow("Can move", can)
+            if b.id in free.conflicts:
+                warn = QLabel(free.conflicts[b.id])
+                warn.setWordWrap(True)
+                warn.setMinimumWidth(10)
+                warn.setStyleSheet(ERROR_STYLE)
+                self.form.addRow(warn)
         self._float(b, "friction", "Friction μ", lo=0, hi=10, step=0.05)
         self._drag(b)
         self._color(b, "color", "Colour")
@@ -482,6 +505,92 @@ class PropertyEditor(QWidget):
                    "In the view: Select (Q) drags a body on the grid (Shift+drag lifts it); "
                    "Move (W), Rotate (E) and Scale (R) show handles on it. Alt while "
                    "dragging turns snapping off. Scaling keeps the mass as it is.")
+
+    def _path(self, b: Body):
+        """Driven along a path: move and turn formulas, from the start pose."""
+        driven = QCheckBox("Follow a path")
+        driven.setChecked(b.driven)
+        driven.setToolTip("Move this body along a path you give (a shake table, a moving "
+                          "base, a conveyor), whatever pushes on it. It keeps its mass, so "
+                          "the force the path needs includes moving the body itself.")
+
+        def toggle(on):
+            b.driven = bool(on)
+            self._emit(True)
+            QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+        driven.toggled.connect(toggle)
+        self.form.addRow("Driven", driven)
+        if not b.driven:
+            return
+        message = QLabel()
+        message.setWordWrap(True)
+        message.setMinimumWidth(10)
+        message.setStyleSheet(ERROR_STYLE)
+
+        def validate():
+            message.hide()
+            try:
+                preview = ScenePreview(self.scene)
+                for i, value in enumerate([*b.path, *b.path_turn]):
+                    if is_formula(value):
+                        preview.value(value, f"{'Move' if i < 3 else 'Turn'} {'xyz'[i % 3]}")
+            except (FormulaError, SceneError) as exc:
+                message.setText(str(exc))
+                message.show()
+
+        edits = {}
+        tips = {"path": "offset from the start position (m)",
+                "path_turn": "turn from the start orientation (°), applied about the world "
+                             "x, then y, then z axes"}
+        # one full-width row per axis, so a formula can be read
+        for attr, word, unit in (("path", "Move", "m"), ("path_turn", "Turn", "°")):
+            for i, axis in enumerate("xyz"):
+                value = getattr(b, attr)[i]
+                edit = formula_edit(f"{value:g}" if not is_formula(value) else value)
+                edit.setToolTip(f"{word} {axis}: {tips[attr]}. A number or a formula in t, "
+                                "e.g. 0.05*sin(2*pi*2*t)")
+
+                def commit(edit=edit, attr=attr, i=i):
+                    text = edit.text().strip() or "0"
+                    value = float(text) if not is_formula(text) else text
+                    if value != getattr(b, attr)[i]:
+                        getattr(b, attr)[i] = value
+                        validate()
+                        self._emit(False)
+
+                edit.editingFinished.connect(commit)
+                edits[attr, i] = (edit, commit)
+                self.form.addRow(f"{word} {axis} ({unit})", edit)
+
+        shapes = QToolButton()
+        shapes.setText("Shapes")
+        shapes.setToolTip("Fill in a ready-made path for one axis")
+        shapes.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(shapes)
+        for attr, word, presets in (("path", "Move", PATH_PRESETS), ("path_turn", "Turn",
+                                                                      TURN_PRESETS)):
+            for i, axis in enumerate("xyz"):
+                sub = menu.addMenu(f"{word} {axis}")
+                for text, expr in presets:
+                    act = QAction(f"{text}    {expr}", sub)
+
+                    def fill(_=False, key=(attr, i), expr=expr):
+                        edit, commit = edits[key]
+                        edit.setText(expr)
+                        commit()
+
+                    act.triggered.connect(fill)
+                    sub.addAction(act)
+        shapes.setMenu(menu)
+        self.form.addRow("", shapes)
+        self.form.addRow(message)
+        self._bool(b, "drive_rotation", "Drive rotation", structural=True)
+        self._note("Off: only the position follows the path and the body turns freely. "
+                   "Start paths at rest (e.g. ramp an amplitude up with smoothstep) to avoid "
+                   "a jolt. The readout and the plots give the force the path needs "
+                   f"({b.name.replace(' ', '_')}.drive_F in formulas).")
+        validate()
 
     def _size_index(self, b: Body, i: int, label: str):
         w = _spin(b.size[i], lo=0.001, suffix="m")

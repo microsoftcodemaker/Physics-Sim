@@ -25,8 +25,20 @@
       "friction": 0.8,
       "color": "#9AA3AD",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "1804b6f4"
+      "id": "98085f21"
     },
     {
       "name": "Arm",
@@ -51,8 +63,20 @@
       "friction": 0.8,
       "color": "#F58518",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "2e1c9909"
+      "id": "2b99a435"
     },
     {
       "name": "Load",
@@ -77,16 +101,28 @@
       "friction": 0.8,
       "color": "#54A24B",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "84646a5c"
+      "id": "bcac97a4"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "1804b6f4",
-      "body_b": "2e1c9909",
+      "body_a": "98085f21",
+      "body_b": "2b99a435",
       "point_a": [
         0,
         0,
@@ -114,13 +150,13 @@
       "servo_stiffness": 80.0,
       "servo_damping": 30.0,
       "motor_on": true,
-      "id": "0afdc4ad"
+      "id": "81b14ea3"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "2e1c9909",
-      "body_b": "84646a5c",
+      "body_a": "2b99a435",
+      "body_b": "bcac97a4",
       "point_a": [
         0.45,
         0,
@@ -148,7 +184,7 @@
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
       "motor_on": true,
-      "id": "0ea674cf"
+      "id": "8f5ba4bc"
     }
   ],
   "loads": [],
@@ -161,7 +197,7 @@
       "unit": "\u00b0",
       "lo": -180.0,
       "hi": 180.0,
-      "id": "baf5824f"
+      "id": "e23c7fd9"
     },
     {
       "name": "hoist",
@@ -171,7 +207,7 @@
       "unit": "m",
       "lo": 0.15,
       "hi": 1.2,
-      "id": "12179fbe"
+      "id": "4a4d07d5"
     },
     {
       "name": "slew_error",
@@ -181,7 +217,7 @@
       "unit": "\u00b0",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "2da7ce79"
+      "id": "324864a1"
     },
     {
       "name": "rope_pull",
@@ -191,7 +227,7 @@
       "unit": "N",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "14510bcd"
+      "id": "ead1043b"
     }
   ],
   "rules": [],

@@ -25,8 +25,20 @@
       "friction": 0.8,
       "color": "#4C78A8",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "d1b9365c"
+      "id": "b9556aa9"
     }
   ],
   "attachments": [
@@ -34,7 +46,7 @@
       "name": "Spring",
       "kind": "spring",
       "body_a": null,
-      "body_b": "d1b9365c",
+      "body_b": "b9556aa9",
       "point_a": [
         0,
         0,
@@ -62,14 +74,14 @@
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
       "motor_on": true,
-      "id": "1fd28cd0"
+      "id": "988054ae"
     }
   ],
   "loads": [
     {
       "name": "Shaker",
       "kind": "force",
-      "body": "d1b9365c",
+      "body": "b9556aa9",
       "point": [
         0.0,
         0.0,
@@ -90,7 +102,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "b785b187"
+      "id": "ca296e3e"
     }
   ],
   "variables": [],

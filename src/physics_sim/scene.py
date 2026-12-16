@@ -48,6 +48,12 @@ class Body:
       cylinder -> [radius, length, unused]       (axis along local z)
       sphere   -> [radius, unused, unused]
     ``rotation`` is intrinsic x-y-z Euler angles in degrees.
+
+    A ``driven`` body (not fixed) follows a path instead of being free: ``path`` is
+    its offset from the start position (m) and ``path_turn`` its turn from the start
+    orientation (° about the world x, then y, then z axes), each a number or a formula
+    in t. With ``drive_rotation`` off only the position is driven and it turns freely.
+    It still has its mass: the force the path needs includes moving the body itself.
     """
 
     name: str
@@ -60,6 +66,10 @@ class Body:
     friction: float = 0.8
     color: str = "#4C78A8"
     auto_drag: bool = True  # work out the drag coefficient from shape and direction of travel
+    driven: bool = False
+    path: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # Number each
+    path_turn: list = field(default_factory=lambda: [0.0, 0.0, 0.0])  # Number each, °
+    drive_rotation: bool = True
     drag_coefficient: float = 1.0  # used when auto_drag is off
     id: str = field(default_factory=new_id)
 

@@ -8,7 +8,9 @@ How each attachment maps onto MuJoCo:
   rope   a spatial tendon with an upper length limit (pulls only, goes slack)
   rod    a spatial tendon held at a fixed length by a ``tendon`` equality
 
-Every moving body has a free joint; fixed bodies are static. Loads, air drag
+Every moving body has a free joint; fixed bodies are static. A driven body is welded
+(or, position only, connected) to an invisible mocap target that is moved along its
+path every step, aimed ahead by twice the weld's time constant so it doesn't lag. Loads, air drag
 (F = ½ ρ Cd A v², with Cd and A from each body's shape and direction of travel) and
 motors are applied as external forces each step.
 
@@ -60,6 +62,26 @@ DRIVEN_FIELDS = {  # attachment fields that may hold a formula, by kind
 
 def _f(values) -> str:
     return " ".join(f"{float(v):.9g}" for v in values)
+
+
+def turn_matrix(deg) -> np.ndarray:
+    """Turns about the world x, then y, then z axes (degrees) as a 3x3 matrix."""
+    ax, ay, az = (math.radians(float(v)) for v in deg)
+    cx, sx, cy, sy, cz, sz = (math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay),
+                              math.cos(az), math.sin(az))
+    rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+    ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+    rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
+    return rz @ ry @ rx
+
+
+def drive_time_constant(timestep: float) -> float:
+    """How quickly a driven body's weld pulls it onto its path (s)."""
+    return 2 * timestep
+
+
+def is_driven(b: Body) -> bool:
+    return b.driven and not b.fixed
 
 
 def _unit(v) -> np.ndarray:
@@ -260,6 +282,21 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
 
     for b in scene.bodies:
         bodies_xml.append(_body_xml(b, sites[b.id]))
+        if is_driven(b):
+            # the target the body is held to; moved along the path every step
+            quat = matrix_to_quat(b.matrix())
+            bodies_xml.append(f'<body name="m_{b.id}" mocap="true" pos="{_f(b.position)}" '
+                              f'quat="{_f(quat)}"/>')
+            # a driven body is a support: the path holds it, not the ground or fixed bodies
+            excludes.append(f'<exclude body1="world" body2="b_{b.id}"/>')
+            excludes += [f'<exclude body1="b_{f.id}" body2="b_{b.id}"/>'
+                         for f in scene.bodies if f.fixed]
+            ref = f'solref="{drive_time_constant(s.timestep):.9g} 1"'
+            if b.drive_rotation:
+                equalities.append(f'<weld name="d_{b.id}" body1="b_{b.id}" body2="m_{b.id}" {ref}/>')
+            else:
+                equalities.append(f'<connect name="d_{b.id}" body1="b_{b.id}" body2="m_{b.id}" '
+                                  f'anchor="0 0 0" {ref}/>')
 
     ground = ""
     if s.ground:
@@ -339,6 +376,23 @@ class Readout:
     broken: bool = False  # broken by a rule: it no longer holds anything
 
 
+@dataclass
+class _Path:
+    """A driven body: its mocap target, drive equality and path formulas."""
+
+    body: Body
+    eq_id: int
+    mocap_id: int
+    codes: list  # six compiled formulas or floats: x, y, z (m), turn x, y, z (°)
+    p0: np.ndarray
+    r0: np.ndarray
+    values: np.ndarray = field(default_factory=lambda: np.zeros(6))
+    rate: np.ndarray = field(default_factory=lambda: np.zeros(6))
+    at: float = -1.0  # time of values
+    force: np.ndarray = field(default_factory=lambda: np.zeros(3))  # drive force on the body
+    torque: np.ndarray = field(default_factory=lambda: np.zeros(3))
+
+
 class Simulation:
     def __init__(self, scene: Scene):
         self.scene = scene.copy()
@@ -397,7 +451,11 @@ class Simulation:
         self.freedom = analyse_model(self.scene, self.model, self.data, self._constraints)
         if self.freedom.conflicts:
             raise SceneError("\n\n".join(self.freedom.conflicts.values()))
-        self._apply_forces(peek=True)  # sets lengths and motor targets for t = 0
+        self._apply_forces(peek=True)  # sets lengths, motor targets and paths for t = 0
+        if self._paths:
+            self._start_paths()
+            mujoco.mj_forward(self.model, self.data)
+            self._apply_forces(peek=True)
         mujoco.mj_forward(self.model, self.data)
         self._readouts = self._compute_readouts()
 
@@ -436,6 +494,80 @@ class Simulation:
                 else:
                     setattr(a, name, float(value))
         self._compile_rules()
+        self._paths: list[_Path] = []
+        for b in sc.bodies:
+            if not is_driven(b):
+                continue
+            codes = []
+            for i, value in enumerate([*b.path, *b.path_turn]):
+                label = f"{b.name} {'move' if i < 3 else 'turn'} {'xyz'[i % 3]}"
+                codes.append(ev.compile(value, label) if is_formula(value) else float(value))
+            self._paths.append(_Path(
+                b, self.model.equality(f"d_{b.id}").id,
+                int(self.model.body_mocapid[self.model.body(f"m_{b.id}").id]), codes,
+                np.asarray(b.position, float), b.matrix()))
+
+    # ---- driven bodies
+
+    def _path_values(self, path: _Path) -> np.ndarray:
+        return np.array([self.ev.eval(c) if not isinstance(c, float) else c for c in path.codes])
+
+    def _drive_paths(self) -> None:
+        """Move each driven body's target to where its path is (a little ahead)."""
+        t = self.time
+        # the weld damps the body towards the target's (zero) velocity, so in steady motion
+        # the body trails by about 2 time constants × speed: aim that far ahead
+        lead = 2 * drive_time_constant(self.model.opt.timestep)
+        for path in self._paths:
+            values = self._path_values(path)
+            if path.at >= 0 and t > path.at + 1e-12:
+                path.rate = (values - path.values) / (t - path.at)
+            path.values, path.at = values, t
+            ahead = values + path.rate * lead
+            self.data.mocap_pos[path.mocap_id] = path.p0 + ahead[:3]
+            self.data.mocap_quat[path.mocap_id] = matrix_to_quat(turn_matrix(ahead[3:]) @ path.r0)
+
+    def _start_paths(self) -> None:
+        """Put each driven body where its path starts, already moving at the path's speed."""
+        m, d = self.model, self.data
+        h = 1e-4
+        try:
+            preview = ScenePreview(self.scene)
+        except (FormulaError, SceneError):
+            preview = None
+        for path in self._paths:
+            b = path.body
+            rate = np.zeros(6)
+            if preview is not None:
+                try:
+                    texts = [*b.path, *b.path_turn]
+                    v0 = np.array([preview.value(x, "path", 0.0) for x in texts])
+                    v1 = np.array([preview.value(x, "path", h) for x in texts])
+                    rate = (v1 - v0) / h
+                except (FormulaError, SceneError):
+                    pass
+            path.rate = rate
+            adr = m.jnt_qposadr[m.body_jntadr[self._body_index[b.id]]]
+            dof = m.jnt_dofadr[m.body_jntadr[self._body_index[b.id]]]
+            r_start = turn_matrix(path.values[3:]) @ path.r0
+            d.qpos[adr : adr + 3] = path.p0 + path.values[:3]
+            d.qpos[adr + 3 : adr + 7] = matrix_to_quat(r_start)
+            d.qvel[dof : dof + 3] = rate[:3]
+            if b.drive_rotation:
+                # angular velocity from how the turn changes over a short time
+                spin = turn_matrix(path.values[3:] + rate[3:] * h) @ turn_matrix(path.values[3:]).T
+                w = np.array([spin[2, 1] - spin[1, 2], spin[0, 2] - spin[2, 0],
+                              spin[1, 0] - spin[0, 1]]) / (2 * h)
+                d.qvel[dof + 3 : dof + 6] = r_start.T @ w  # free joints spin in body axes
+
+    def drive_force(self, body_id: str) -> tuple[np.ndarray, np.ndarray]:
+        """(force, moment) the path applies to a driven body, world axes (zeros otherwise)."""
+        path = next((p for p in self._paths if p.body.id == body_id), None)
+        if path is None:
+            return np.zeros(3), np.zeros(3)
+        if self._readouts_at != self.time:
+            self._readouts = self._compute_readouts()
+        return path.force, path.torque
 
     # ---- rules
 
@@ -568,6 +700,9 @@ class Simulation:
             return float(matrix_to_euler_xyz(rot)["xyz".index(q[1])])
         if q == "drag":
             return self.air_drag(body_id)[0]
+        if q in ("drive_F", "drive_M"):
+            force, torque = self.drive_force(body_id)
+            return float(np.linalg.norm(force if q == "drive_F" else torque))
         vel = self._velocity(body_id) if self._is_moving(body_id) else np.zeros(6)
         if q == "speed":
             return float(np.linalg.norm(vel[3:]))
@@ -710,6 +845,7 @@ class Simulation:
         if not peek:
             self._check_rules()
         self._set_lengths()
+        self._drive_paths()
 
         for ld, signal in self._loads:
             pos, rot = self.body_pose(ld.body)
@@ -857,6 +993,16 @@ class Simulation:
                 else:
                     r.tension = -float(sum(d.efc_force[i] for i in eq_rows.get(c.eq_ids[0], [])))
             out[a.id] = r
+        for path in self._paths:
+            rows = eq_rows.get(path.eq_id, [])
+            path.force, path.torque = np.zeros(3), np.zeros(3)
+            if rows:
+                if jac is None:
+                    jac = self._constraint_jacobian()
+                dof = m.jnt_dofadr[m.body_jntadr[self._body_index[path.body.id]]]
+                gen = jac[rows, dof : dof + 6].T @ d.efc_force[rows]
+                rot = d.xmat[self._body_index[path.body.id]].reshape(3, 3)
+                path.force, path.torque = gen[:3].copy(), rot @ gen[3:]
         self._readouts_at = self.time
         return out
 
@@ -896,6 +1042,8 @@ class Simulation:
                       ("wz", "rad/s"), ("drag", "N"))
         for b in self._moving:
             out += [(f"{b.name} {k}", u) for k, u in body_units]
+            if is_driven(b):
+                out += [(f"{b.name} drive |F|", "N"), (f"{b.name} drive |M|", "N·m")]
         for c in self._constraints:
             a = c.attachment
             if a.kind in ("pin", "weld"):
@@ -925,6 +1073,9 @@ class Simulation:
             vel = self._velocity(b.id)
             row += [*pos, *vel[3:], float(np.linalg.norm(vel[3:])), *vel[:3],
                     self.air_drag(b.id)[0]]
+            if is_driven(b):
+                force, torque = self.drive_force(b.id)
+                row += [float(np.linalg.norm(force)), float(np.linalg.norm(torque))]
         for c in self._constraints:
             a, r = c.attachment, self._readouts[c.attachment.id]
             if a.kind in ("pin", "weld"):

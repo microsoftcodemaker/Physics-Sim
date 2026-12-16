@@ -25,8 +25,20 @@
       "friction": 0.5,
       "color": "#4C78A8",
       "auto_drag": true,
+      "driven": false,
+      "path": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "path_turn": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "b967bf78"
+      "id": "c17bb321"
     }
   ],
   "attachments": [],
@@ -34,7 +46,7 @@
     {
       "name": "Hand push",
       "kind": "force",
-      "body": "b967bf78",
+      "body": "c17bb321",
       "point": [
         -0.3,
         0,
@@ -860,12 +872,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "121ed12c"
+      "id": "9817b676"
     },
     {
       "name": "Side bump",
       "kind": "force",
-      "body": "b967bf78",
+      "body": "c17bb321",
       "point": [
         0.0,
         0.0,
@@ -886,7 +898,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "da3eee53"
+      "id": "de6f12fe"
     }
   ],
   "variables": [],
