@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from pyvistaqt import QtInteractor
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
@@ -25,6 +25,8 @@ ATTACHMENT_COLORS = {
 }
 LOAD_COLORS = {"force": "#1F77B4", "torque": "#9467BD", "impulse": "#E377C2"}
 REACTION_COLOR = "#FF7F0E"
+AXIS_COLORS = {"X": (0.86, 0.24, 0.20), "Y": (0.18, 0.62, 0.25), "Z": (0.16, 0.40, 0.86)}
+VTK_CURSOR_DEFAULT, VTK_CURSOR_HAND = 0, 9  # vtkRenderWindow cursor ids
 
 # --------------------------------------------------------------------- geometry
 
@@ -53,6 +55,22 @@ def segment_matrix(p0, p1, width: float) -> np.ndarray:
     m[:3, :3] = np.column_stack([x * length, y * width, z * width])
     m[:3, 3] = p0
     return m
+
+
+def _slerp(a: np.ndarray, b: np.ndarray, s: float, fallback: np.ndarray) -> np.ndarray:
+    """Turn unit vector a towards b by fraction s; when opposite, turn through fallback."""
+    a = a / np.linalg.norm(a)
+    b = b / np.linalg.norm(b)
+    dot = float(np.clip(a @ b, -1.0, 1.0))
+    if dot > 0.9999:
+        v = a + (b - a) * s
+        return v / np.linalg.norm(v)
+    if dot < -0.9999:
+        p = fallback - (fallback @ a) * a
+        p = p / (np.linalg.norm(p) or 1.0)
+        return math.cos(math.pi * s) * a + math.sin(math.pi * s) * p
+    omega = math.acos(dot)
+    return (math.sin((1 - s) * omega) * a + math.sin(s * omega) * b) / math.sin(omega)
 
 
 def body_mesh(b: Body) -> pv.PolyData:
@@ -162,7 +180,7 @@ class Viewport(QWidget):
         self._load_actors: dict[str, pv.Actor] = {}
         self._reaction_actors: dict[str, pv.Actor] = {}
         self._pick_map: dict[int, str | None] = {}
-        self._ground_actor = None
+        self._ground_actor: tuple | None = None
         self._marker = None
         self._peaks = {"force": 0.0, "torque": 0.0}  # largest values drawn so far
         self._scene_size = 1.0
@@ -176,27 +194,157 @@ class Viewport(QWidget):
         p = self.plotter
         p.set_background("#F4F5F7", top="#DCE3EC")
         p.enable_anti_aliasing("ssaa")
-        p.add_axes(interactive=False)
         self._style = _Style()
         self._style.setup(self)
         p.iren.interactor.SetInteractorStyle(self._style)
         self._picker = vtkCellPicker()
         self._picker.SetTolerance(0.0005)
+        self._below_ground: bool | None = None
+        p.renderer.AddObserver("StartEvent", self._on_render_start)
+        self._setup_view_axes()
         self.reset_camera()
+
+    def _setup_view_axes(self) -> None:
+        """Clickable axes in the corner: click X, Y or Z (or the -X, -Y, -Z dots) to look
+        along that axis; drag the gizmo to orbit. The handle under the mouse lights up and
+        the cursor becomes a hand."""
+        # The widget's own animation runs on a timer and would fight the re-centring
+        # below, so it snaps instantly and _animate_camera eases the move instead.
+        widget = self.plotter.add_camera_orientation_widget(animate=False)
+        rep = widget.GetRepresentation()
+        rep.AnchorToLowerLeft()
+        rep.SetSize(120, 120)
+        rep.SetPadding(6, 6)
+        for axis, color in AXIS_COLORS.items():
+            getattr(rep, f"Set{axis}AxisColor")(color)
+        self._axes_widget, self._axes_rep = widget, rep
+        self._axes_hover: str | None = None  # "+X", "-Z", ... under the mouse
+        self._axes_start: dict | None = None  # camera when an axis handle was pressed
+        self._cam_anim: dict | None = None
+        self._cam_timer = QTimer(self)
+        self._cam_timer.setInterval(15)
+        self._cam_timer.timeout.connect(self._camera_anim_step)
+        iren = self.plotter.iren.interactor
+        # run before the widget (priority 0.5) without consuming the event
+        iren.AddObserver("MouseMoveEvent", self._axes_mouse_move, 1.0)
+        iren.AddObserver("LeftButtonPressEvent", self._axes_mouse_press, 1.0)
+        widget.AddObserver("EndInteractionEvent", self._axes_snapped)
+
+    def _axes_handle_at(self, x: int, y: int) -> str | None:
+        rep = self._axes_rep
+        if not rep.ComputeInteractionState(x, y, 0) or not rep.IsAnyHandleSelected():
+            return None
+        return ("+" if rep.GetPickedDir() == 0 else "-") + "XYZ"[rep.GetPickedAxis()]
+
+    def _axes_mouse_move(self, iren, _event) -> None:
+        hover = self._axes_handle_at(*iren.GetEventPosition())
+        if hover == self._axes_hover:
+            return
+        self._axes_hover = hover
+        rep = self._axes_rep
+        for axis, color in AXIS_COLORS.items():
+            # hovered axis keeps full colour; the other two fade so it stands out
+            faded = hover is not None and axis != hover[1]
+            base = np.asarray(color)
+            getattr(rep, f"Set{axis}AxisColor")(tuple(base + (0.85 - base) * 0.6) if faded
+                                               else color)
+        if hover is not None:
+            self.plotter.ren_win.SetCurrentCursor(VTK_CURSOR_HAND)
+            self.status.emit(f"Click to look along {hover} (drag the axes to orbit).")
+        else:
+            self.plotter.ren_win.SetCurrentCursor(VTK_CURSOR_DEFAULT)
+        self.plotter.render()
+
+    def _axes_mouse_press(self, iren, _event) -> None:
+        on_handle = self._axes_handle_at(*iren.GetEventPosition()) is not None
+        self._axes_start = self._camera_state() if on_handle else None
+
+    def _axes_snapped(self, *_) -> None:
+        """After a click on an axis: centre the bodies in the new view, easing into it."""
+        start, self._axes_start = self._axes_start, None
+        if start is None:
+            return
+        self._frame_bodies()
+        self._animate_camera(start, self._camera_state())
+
+    def _camera_state(self) -> dict:
+        cam = self.plotter.camera
+        focal = np.asarray(cam.focal_point, float)
+        offset = np.asarray(cam.position, float) - focal
+        dist = float(np.linalg.norm(offset))
+        return {"focal": focal, "dir": offset / dist, "dist": dist,
+                "up": np.asarray(cam.up, float)}
+
+    def _animate_camera(self, start: dict, end: dict, frames: int = 16) -> None:
+        self._cam_anim = {"start": start, "end": end, "i": 0, "n": frames}
+        self._apply_camera(start)
+        self._cam_timer.start()
+
+    def _camera_anim_step(self) -> None:
+        a = self._cam_anim
+        if a is None:
+            self._cam_timer.stop()
+            return
+        a["i"] += 1
+        t = a["i"] / a["n"]
+        s = 0.5 - 0.5 * math.cos(math.pi * t)  # ease in and out
+        p, q = a["start"], a["end"]
+        right = np.cross(p["dir"], p["up"])
+        state = {
+            "focal": p["focal"] + (q["focal"] - p["focal"]) * s,
+            "dist": p["dist"] + (q["dist"] - p["dist"]) * s,
+            "dir": _slerp(p["dir"], q["dir"], s, fallback=p["up"]),
+            "up": _slerp(p["up"], q["up"], s, fallback=right),
+        }
+        self._apply_camera(state)
+        if a["i"] >= a["n"]:
+            self._cam_anim = None
+            self._cam_timer.stop()
+
+    def _apply_camera(self, state: dict) -> None:
+        cam = self.plotter.camera
+        cam.focal_point = tuple(state["focal"])
+        cam.position = tuple(state["focal"] + state["dir"] * state["dist"])
+        cam.up = tuple(state["up"])
+        cam.OrthogonalizeViewUp()
+        self.plotter.renderer.ResetCameraClippingRange()
+        self.plotter.render()
+
+    def _on_render_start(self, *_) -> None:
+        """Before each frame: when the camera is under the ground, look through it.
+
+        The plane is back-face culled, so it vanishes on its own from below; here the
+        grid fades and the plane stops catching clicks meant for the bodies above it.
+        """
+        if self._ground_actor is None:
+            return
+        below = self.plotter.camera.position[2] < 0
+        if below == self._below_ground:
+            return
+        self._below_ground = below
+        plane, grid = self._ground_actor
+        plane.SetPickable(not below)
+        grid.prop.opacity = 0.25 if below else 1.0
 
     # ---- public
 
     def reset_camera(self) -> None:
         """Look at the bodies from the default angle, framing them with room for arrows."""
         self.plotter.camera_position = [(3.2, -4.2, 2.6), (0, 0, 0.4), (0, 0, 1)]
-        if self._body_actors:
-            b = np.array([a.GetBounds() for a in self._body_actors.values()])
-            lo, hi = b[:, 0::2].min(axis=0), b[:, 1::2].max(axis=0)
-            pad = max(0.3, 0.35 * float(np.linalg.norm(hi - lo)))
-            lo, hi = lo - pad, hi + pad
-            lo[2] = max(lo[2], -0.05) if self.scene.settings.ground else lo[2]
-            self.plotter.renderer.ResetCamera(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
+        self._frame_bodies()
         self.plotter.render()
+
+    def _frame_bodies(self) -> None:
+        """Keep the view direction; centre and fit the bodies, with room for arrows."""
+        if not self._body_actors:
+            return
+        b = np.array([a.GetBounds() for a in self._body_actors.values()])
+        lo, hi = b[:, 0::2].min(axis=0), b[:, 1::2].max(axis=0)
+        pad = max(0.3, 0.35 * float(np.linalg.norm(hi - lo)))
+        lo, hi = lo - pad, hi + pad
+        if self.scene.settings.ground:
+            lo[2] = max(lo[2], -0.05)
+        self.plotter.renderer.ResetCamera(lo[0], hi[0], lo[1], hi[1], lo[2], hi[2])
 
     def set_scene(self, scene: Scene) -> None:
         self.scene = scene
@@ -264,8 +412,11 @@ class Viewport(QWidget):
                        lighting=False, reset_camera=False)
         grid = p.add_mesh(_grid(), color="#B8C0CC", line_width=1, pickable=False,
                           reset_camera=False)
+        # from below, the plane is culled (see-through) and the grid fades: see _on_render_start
+        g.prop.culling = "back"
         self._ground_actor = (g, grid)
         self._pick_map[id(g)] = None
+        self._below_ground = None
 
         for b in self.scene.bodies:
             actor = p.add_mesh(

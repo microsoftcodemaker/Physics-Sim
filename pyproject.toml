@@ -26,6 +26,9 @@ physics-sim = "physics_sim.__main__:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+physics_sim = ["assets/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

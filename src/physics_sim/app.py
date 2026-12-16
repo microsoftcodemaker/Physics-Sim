@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -36,6 +36,7 @@ from physics_sim.simulation import Recorder, SceneError, Simulation
 from physics_sim.viewport import Viewport
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
 FPS = 60
 
 
@@ -141,6 +142,9 @@ class MainWindow(QMainWindow):
         view.addAction(self._act("Reset camera", self.viewport.reset_camera, "Home"))
         for dock in self.findChildren(QDockWidget):
             view.addAction(dock.toggleViewAction())
+
+        help_menu = mb.addMenu("&Help")
+        help_menu.addAction(self._act("&About Physics Sim", self.show_about))
 
         tb = QToolBar("Build")
         tb.setObjectName("Build")
@@ -595,14 +599,37 @@ class MainWindow(QMainWindow):
             event.ignore()
 
 
+    def show_about(self) -> None:
+        from physics_sim import __version__
+
+        box = QMessageBox(self)
+        box.setWindowTitle("About Physics Sim")
+        box.setIconPixmap(QIcon(str(LOGO)).pixmap(96, 96))
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(
+            f"<h3>Physics Sim {__version__}</h3>"
+            "<p>A 3D rigid-body sandbox for engineering-style analysis: build with boxes, "
+            "cylinders and spheres, connect them with pins, welds, springs, ropes and rods, "
+            "apply loads, and read the forces.</p>"
+            "<p>Physics by MuJoCo · 3D view by PyVista/VTK · interface by Qt.</p>"
+        )
+        box.exec()
+
+
 def fmt(values, digits: int = 3) -> str:
     return "(" + ", ".join(f"{v:+.{digits}f}" for v in values) + ")"
 
 
 def run(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
+    if sys.platform == "win32":
+        # its own taskbar entry and icon, instead of Python's
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PhysicsSim.App")
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Physics Sim")
+    app.setWindowIcon(QIcon(str(LOGO)))
     win = MainWindow(argv[1] if len(argv) > 1 else None)
     win.show()
     return app.exec()

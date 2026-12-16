@@ -1,3 +1,5 @@
+<p align="center"><img src="src/physics_sim/assets/logo.svg" width="96" alt="Physics Sim logo"></p>
+
 # Physics Sim
 
 A 3D rigid-body physics sandbox for engineering-style analysis, written in Python.
@@ -73,6 +75,8 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Run | **Space** runs and pauses, **S** steps one frame, **Ctrl+R** stops and returns to editing |
 | Read results | Select an item while running to see its forces; tick quantities in Plots; **Ctrl+E** exports CSV |
 | Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
+| Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. |
+| Look from underneath | Orbit below the ground: it turns see-through (the grid fades) and clicks reach the bodies above |
 
 Load magnitudes are expressions in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`.
 Arrows: blue loads, purple torques, orange joint reactions (force on the body named in the
