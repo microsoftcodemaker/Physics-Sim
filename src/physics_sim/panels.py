@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QAction, QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -17,17 +17,21 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSplitter,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from physics_sim.profiles import INTERPOLATIONS, PRESETS, TableError, check_table
 from physics_sim.scene import (
     LOAD_FRAMES,
+    LOAD_SOURCES,
     MOTOR_MODES,
     SHAPES,
     TWO_POINT_KINDS,
@@ -36,7 +40,10 @@ from physics_sim.scene import (
     Load,
     Scene,
     Settings,
+    shape_drag,
 )
+from physics_sim.simulation import LoadSignal, SceneError
+from physics_sim.table_dialog import CURVE_COLORS, TableDialog, preview_curves
 
 # ------------------------------------------------------------------- scene tree
 
@@ -140,12 +147,17 @@ class PropertyEditor(QWidget):
         self.item: Body | Attachment | Load | Settings | None = None
         self._refreshers: list = []
         self._enabled = True
+        self._after_edit = None  # redraws the load preview after any edit
+        self._time_line = None  # marks the simulation time on the load preview
+        self._spans: dict[str, float] = {}  # preview length per load
 
     # ---- building
 
     def show_item(self, scene: Scene, item) -> None:
         self.scene, self.item = scene, item
         self._refreshers = []
+        self._after_edit = None
+        self._time_line = None
         while self.form.rowCount():
             self.form.removeRow(0)
         if isinstance(item, Body):
@@ -192,6 +204,15 @@ class PropertyEditor(QWidget):
 
     def _emit(self, structural: bool = False) -> None:
         self.changed.emit(self._id(), structural)
+        if self._after_edit is not None:
+            self._after_edit()
+
+    def set_time(self, t: float | None) -> None:
+        """Mark the simulation time on the load preview (None hides the mark)."""
+        if self._time_line is not None:
+            self._time_line.setVisible(t is not None)
+            if t is not None:
+                self._time_line.setValue(t)
 
     # ---- field widgets
 
@@ -339,10 +360,12 @@ class PropertyEditor(QWidget):
         self._float(b, "mass", "Mass", lo=1e-6, step=0.1, suffix="kg")
         self._bool(b, "fixed", "Fixed in place")
         self._float(b, "friction", "Friction μ", lo=0, hi=10, step=0.05)
+        self._drag(b)
         self._color(b, "color", "Colour")
         self._note("Rotation is x, then y, then z, about the body's own axes. "
-                   "Drag in the view to move; Shift+drag moves up and down; "
-                   "Alt while dragging turns snapping off. R turns it 15° about z.")
+                   "In the view: Select (Q) drags a body on the grid (Shift+drag lifts it); "
+                   "Move (W), Rotate (E) and Scale (R) show handles on it. Alt while "
+                   "dragging turns snapping off. Scaling keeps the mass as it is.")
 
     def _size_index(self, b: Body, i: int, label: str):
         w = _spin(b.size[i], lo=0.001, suffix="m")
@@ -353,6 +376,66 @@ class PropertyEditor(QWidget):
 
         w.valueChanged.connect(commit)
         self.form.addRow(label, w)
+
+        def refresh():
+            w.blockSignals(True)
+            w.setValue(b.size[i])
+            w.blockSignals(False)
+
+        self._refreshers.append(refresh)
+
+    def _drag(self, b: Body):
+        """Air drag: a checkbox for the automatic coefficient, else a field to type one."""
+        auto = QCheckBox("Calculate from shape")
+        auto.setChecked(b.auto_drag)
+        auto.setToolTip("Work out the drag coefficient from the body's shape and its "
+                        "direction of travel at every step.")
+        self.form.addRow("Drag coefficient", auto)
+        info = QLabel()
+        info.setWordWrap(True)
+        info.setStyleSheet("color: palette(placeholder-text);")
+        info.setMinimumWidth(10)
+        cd_spin = _spin(b.drag_coefficient, lo=0, hi=100, decimals=3, step=0.05)
+        cd_spin.setToolTip("Your own drag coefficient Cd. The exposed area is still worked "
+                           "out from the shape and the direction of travel.")
+        self.form.addRow("Cd", cd_spin)
+        self.form.addRow(info)
+
+        def describe():
+            parts = []
+            for name, u in zip("xyz", np.eye(3), strict=True):
+                cd, area = shape_drag(b.shape, b.size, u)
+                cd = cd if b.auto_drag else b.drag_coefficient
+                parts.append(f"{name}: Cd {cd:.2f}, A {area:.4g} m²")
+            if b.shape == "sphere":
+                text = "Any direction: " + parts[0][3:]
+            else:
+                text = "Travelling along its own " + "; ".join(parts)
+            info.setText(text + ". Air drag is ½ ρ Cd A v²; air density is in the scene "
+                         "settings.")
+            cd_spin.setEnabled(not b.auto_drag)
+
+        def toggle(checked):
+            if not checked and b.auto_drag:
+                # start the override from the shape's own value, averaged over its axes
+                cds = [shape_drag(b.shape, b.size, u)[0] for u in np.eye(3)]
+                b.drag_coefficient = round(float(np.mean(cds)), 2)
+                cd_spin.blockSignals(True)
+                cd_spin.setValue(b.drag_coefficient)
+                cd_spin.blockSignals(False)
+            b.auto_drag = bool(checked)
+            describe()
+            self._emit(False)
+
+        def set_cd(v):
+            b.drag_coefficient = float(v)
+            describe()
+            self._emit(False)
+
+        auto.toggled.connect(toggle)
+        cd_spin.valueChanged.connect(set_cd)
+        describe()
+        self._refreshers.append(describe)
 
     def _build_attachment(self, a: Attachment):
         self._str(a, "name", "Name")
@@ -394,23 +477,179 @@ class PropertyEditor(QWidget):
         units = {"force": "N", "torque": "N·m", "impulse": "N·s"}[ld.kind]
         if ld.kind != "torque":
             self._vec(ld, "point", "Point (m)", decimals=3)
-        self._vec(ld, "direction", "Direction", decimals=3, step=0.1)
-        self._str(ld, "magnitude", f"Magnitude ({units})", structural=False)
+        if ld.kind != "impulse":
+            self._choice(ld, "source", "Varies by", LOAD_SOURCES)
+        if ld.uses_table():
+            self._table_rows(ld, units)
+        else:
+            self._magnitude(ld, units)
+        vector_table = ld.uses_table() and bool(ld.table) and len(ld.table[0]) == 4
+        if vector_table:
+            self._note("The table's x, y, z columns give the direction, so there is no "
+                       "Direction to set.")
+        else:
+            self._vec(ld, "direction", "Direction", decimals=3, step=0.1)
         self._choice(ld, "frame", "Direction frame", LOAD_FRAMES, rebuild=False)
         if ld.kind == "impulse":
             self._float(ld, "fire_time", "Fire at", lo=-1, step=0.1, suffix="s")
             btn = QPushButton("Fire now")
-            btn.setEnabled(True)
             btn.clicked.connect(lambda: self.fireImpulse.emit(ld.id))
             self.form.addRow("", btn)
             self._note("Fire at −1 means only when you press Fire (while running).")
-        self._note("Magnitude can use t (seconds) and math functions, "
-                   "e.g. 100*sin(2*pi*t) or 50*(t>1). Point is in the body's frame.")
+        else:
+            self._preview(ld, units)
+        if not ld.uses_table():
+            self._note("Magnitude is an expression in t (seconds) using math functions and "
+                       "step(t, t0), ramp(t, t0, t1), smoothstep(t, t0, t1), "
+                       "pulse(t, t0, width), square(t, period), triangle(t, period). "
+                       "Shapes ▾ fills in common ones.")
+        self._note("Point is in the body's frame. Direction frame 'body' turns the load "
+                   "with the body.")
+
+    def _magnitude(self, ld: Load, units: str):
+        """The expression field, with a menu of ready-made shapes beside it."""
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        edit = QLineEdit(ld.magnitude)
+        edit.setToolTip("An expression in t, e.g. 100*sin(2*pi*t) or 50*step(t, 1)")
+        lay.addWidget(edit, 1)
+
+        def commit(text=None):
+            text = (text if text is not None else edit.text()).strip()
+            if text and text != ld.magnitude:
+                ld.magnitude = text
+                edit.setText(text)
+                self._emit(False)
+
+        edit.editingFinished.connect(commit)
+        if ld.kind != "impulse":
+            shapes = QToolButton()
+            shapes.setText("Shapes")
+            shapes.setToolTip("Fill in a ready-made shape over time")
+            shapes.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            menu = QMenu(shapes)
+            for label, expr in PRESETS:
+                act = QAction(f"{label}    {expr}", menu)
+                act.triggered.connect(lambda _=False, e=expr: commit(e))
+                menu.addAction(act)
+            shapes.setMenu(menu)
+            lay.addWidget(shapes)
+        self.form.addRow(f"Magnitude ({units})", row)
+
+    def _table_rows(self, ld: Load, units: str):
+        summary = QLabel()
+        summary.setWordWrap(True)
+        summary.setMinimumWidth(10)
+        try:
+            arr = check_table(ld.table)
+            cols = "x, y, z" if arr.shape[1] == 4 else "one value"
+            source = f" from {ld.table_name}" if ld.table_name else ""
+            summary.setText(f"{len(arr)} points{source}, {arr[0, 0]:g}–{arr[-1, 0]:g} s, "
+                            f"{cols} per row.")
+        except TableError:
+            summary.setText("No table yet. Import a CSV file, paste cells from a spreadsheet "
+                            "or type the points.")
+        self.form.addRow("Table", summary)
+        btn = QPushButton("Edit table / import CSV…")
+
+        def edit():
+            dlg = TableDialog(self, ld.table, units, ld.name, ld.interpolation, ld.repeat,
+                              ld.table_scale)
+            if dlg.exec() != TableDialog.DialogCode.Accepted:
+                return
+            if dlg.table != ld.table:
+                ld.table = dlg.table
+                ld.table_name = dlg.source_name or ("typed in" if not ld.table_name
+                                                    else f"{ld.table_name}, edited")
+                self._emit(True)
+                QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+        btn.clicked.connect(edit)
+        self.form.addRow("", btn)
+        self._choice(ld, "interpolation", "Between points", INTERPOLATIONS, rebuild=False)
+        self._bool(ld, "repeat", "Repeat when done", structural=False)
+        self._float(ld, "table_scale", "Scale ×", lo=-1e6, step=0.1, decimals=4)
+
+    def _preview(self, ld: Load, units: str):
+        """A small plot of the load over time; a line follows the simulation clock."""
+        plot = pg.PlotWidget(background=self.palette().base().color())
+        plot.setFixedHeight(140)
+        plot.setMinimumWidth(10)
+        plot.setMenuEnabled(False)
+        plot.setMouseEnabled(False, False)
+        plot.hideButtons()
+        plot.showGrid(x=True, y=True, alpha=0.25)
+        plot.setLabel("left", units)
+        plot.setLabel("bottom", "t", units="s")
+        message = QLabel()
+        message.setWordWrap(True)
+        message.setMinimumWidth(10)
+        message.setStyleSheet("color: #E45756;")
+        if ld.id not in self._spans:
+            span = 5.0
+            if ld.uses_table():
+                try:
+                    end = float(check_table(ld.table)[-1, 0])
+                    span = max(1.0, (3 if ld.repeat else 1.25) * end)
+                except TableError:
+                    pass
+            self._spans[ld.id] = span
+        span_spin = _spin(self._spans[ld.id], lo=0.1, hi=1e5, decimals=1, step=1, suffix="s")
+        span_spin.setToolTip("How much time the preview shows")
+        self.form.addRow("Preview", plot)
+        self.form.addRow("Preview span", span_spin)
+        self.form.addRow(message)
+        line = pg.InfiniteLine(angle=90, pen=pg.mkPen("#FFB000", width=1.5))
+        line.setVisible(False)
+
+        def update():
+            plot.clear()
+            plot.addItem(line)
+            message.hide()
+            span = self._spans[ld.id]
+            try:
+                signal = LoadSignal(ld)
+                if signal.table is not None:
+                    ts, curves = preview_curves(signal.table, ld.interpolation, ld.repeat,
+                                                ld.table_scale, span)
+                else:
+                    ts = np.linspace(0.0, span, 500)
+                    values = []
+                    for t in ts:
+                        try:
+                            values.append(signal(float(t))[1])
+                        except (ArithmeticError, ValueError, TypeError) as exc:
+                            raise SceneError(f"cannot work it out at t = {t:.3g} s: {exc}")
+                    curves = [np.array(values)]
+            except SceneError as exc:
+                message.setText(str(exc))
+                message.show()
+                return
+            names = ("x", "y", "z") if len(curves) == 3 else ("",)
+            colors = CURVE_COLORS[1:] if len(curves) == 3 else CURVE_COLORS
+            for name, ys, color in zip(names, curves, colors, strict=False):
+                plot.plot(ts, ys, pen=pg.mkPen(color, width=2), name=name or None)
+            plot.setXRange(0, span, padding=0.02)
+
+        def set_span(v):
+            self._spans[ld.id] = float(v)
+            update()
+
+        span_spin.valueChanged.connect(set_span)
+        self._after_edit = update
+        self._time_line = line
+        update()
 
     def _build_settings(self, s: Settings):
         self._vec(s, "gravity", "Gravity (m/s²)", decimals=3)
-        self._float(s, "linear_drag", "Linear drag", lo=0, step=0.1, suffix="N·s/m")
-        self._float(s, "angular_drag", "Angular drag", lo=0, step=0.01, suffix="N·m·s/rad")
+        self._float(s, "air_density", "Air density", lo=0, hi=2000, decimals=3, step=0.05,
+                    suffix="kg/m³")
+        self._note("Air drag on each body is ½ ρ Cd A v², with Cd and the exposed area A "
+                   "from its shape and direction of travel. 0 is a vacuum.")
+        self._float(s, "linear_drag", "Extra damping", lo=0, step=0.1, suffix="N·s/m")
+        self._float(s, "angular_drag", "Angular damping", lo=0, step=0.01, suffix="N·m·s/rad")
         self._float(s, "timestep", "Time step", lo=0.0001, hi=0.01, decimals=5, step=0.0005,
                     suffix="s")
         self._bool(s, "ground", "Ground plane")

@@ -8,7 +8,8 @@ How each attachment maps onto MuJoCo:
   rope   a spatial tendon with an upper length limit (pulls only, goes slack)
   rod    a spatial tendon held at a fixed length by a ``tendon`` equality
 
-Every moving body has a free joint; fixed bodies are static. Loads, drag and
+Every moving body has a free joint; fixed bodies are static. Loads, air drag
+(F = ½ ρ Cd A v², with Cd and A from each body's shape and direction of travel) and
 motors are applied as external forces each step.
 """
 
@@ -23,12 +24,13 @@ from xml.sax.saxutils import quoteattr
 import mujoco
 import numpy as np
 
-from physics_sim.scene import Attachment, Body, Scene, matrix_to_quat
+from physics_sim.profiles import HELPERS, TableError, check_table, table_value
+from physics_sim.scene import Attachment, Body, Load, Scene, matrix_to_quat
 
 PIN_HALF_SPAN = 0.05  # m between the hinge's anchor and each of its two connect points
 
 _EXPR_NAMES = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
-_EXPR_NAMES.update(abs=abs, min=min, max=max)
+_EXPR_NAMES.update(abs=abs, min=min, max=max, **HELPERS)
 
 
 def _f(values) -> str:
@@ -65,6 +67,41 @@ def compile_expression(text: str, label: str):
 
 def eval_expression(code, t: float) -> float:
     return float(eval(code, {"__builtins__": {}}, {**_EXPR_NAMES, "t": t}))
+
+
+class LoadSignal:
+    """A load's value over time: call it with t for (vector, value).
+
+    The vector is in the load's frame (world, or the body's own axes). The value is
+    the signed magnitude for an expression or a one-column table, and the vector's
+    length for an x, y, z table.
+    """
+
+    def __init__(self, ld: Load):
+        self.load = ld
+        self.direction = _unit(ld.direction)
+        self.table = None
+        if ld.uses_table():
+            try:
+                self.table = check_table(ld.table)
+            except TableError as exc:
+                raise SceneError(f"{ld.name}: {exc}") from exc
+        else:
+            self.code = compile_expression(ld.magnitude, ld.name)
+
+    @property
+    def is_vector(self) -> bool:
+        return self.table is not None and self.table.shape[1] == 4
+
+    def __call__(self, t: float) -> tuple[np.ndarray, float]:
+        ld = self.load
+        if self.table is None:
+            value = eval_expression(self.code, t)
+            return self.direction * value, value
+        row = table_value(self.table, t, ld.interpolation, ld.repeat) * ld.table_scale
+        if row.size == 3:
+            return row, float(np.linalg.norm(row))
+        return self.direction * float(row[0]), float(row[0])
 
 
 # ------------------------------------------------------------------------ compile
@@ -254,17 +291,18 @@ class Simulation:
             if a.kind in ("spring", "rope", "rod"):
                 c.tendon_id = m.tendon(f"t_{a.id}").id
 
-        self._loads = []
+        self._loads: list[tuple[Load, LoadSignal]] = []
         for ld in self.scene.loads:
             if self.scene.body(ld.body) is None:
                 raise SceneError(f"{ld.name}: refers to a body that no longer exists")
-            code = compile_expression(ld.magnitude, ld.name)
-            self._loads.append((ld, code))
+            self._loads.append((ld, LoadSignal(ld)))
         self._motor_codes = {}
         self._pending_impulses: set[str] = set()
         self._fired: set[str] = set()
         self._load_values: dict[str, float] = {}
+        self._load_vectors: dict[str, np.ndarray] = {}  # world vectors, for arrows
         self._motor_values: dict[str, tuple[float, float]] = {}
+        self._drag_values: dict[str, tuple[float, float, float]] = {}  # |F|, Cd, A
 
         mujoco.mj_forward(self.model, self.data)
         self._readouts = self._compute_readouts()
@@ -323,42 +361,42 @@ class Simulation:
         d.xfrc_applied[:] = 0
         dt = self.model.opt.timestep
 
-        for ld, code in self._loads:
+        for ld, signal in self._loads:
             pos, rot = self.body_pose(ld.body)
-            direction = _unit(ld.direction)
-            if ld.frame == "body":
-                direction = rot @ direction
             if ld.kind == "impulse":
                 if peek:
                     self._load_values[ld.id] = 0.0
+                    self._load_vectors[ld.id] = np.zeros(3)
                     continue
                 due = ld.fire_time >= 0 and t >= ld.fire_time and ld.id not in self._fired
                 if due:
                     self._fired.add(ld.id)
                 if not (due or ld.id in self._pending_impulses):
                     self._load_values[ld.id] = 0.0
+                    self._load_vectors[ld.id] = np.zeros(3)
                     continue
                 self._pending_impulses.discard(ld.id)
-                value = eval_expression(code, t)
-                self._load_values[ld.id] = value
-                if self._is_moving(ld.body):
-                    self._add_force(ld.body, direction * value / dt, pos + rot @ ld.point)
-                continue
-            value = eval_expression(code, t)
+            vec, value = signal(t)
+            if ld.frame == "body":
+                vec = rot @ vec
             self._load_values[ld.id] = value
+            self._load_vectors[ld.id] = vec
             if not self._is_moving(ld.body):
                 continue
-            if ld.kind == "force":
-                self._add_force(ld.body, direction * value, pos + rot @ ld.point)
+            if ld.kind == "impulse":
+                self._add_force(ld.body, vec / dt, pos + rot @ ld.point)
+            elif ld.kind == "force":
+                self._add_force(ld.body, vec, pos + rot @ ld.point)
             else:
-                self._add_torque(ld.body, direction * value)
+                self._add_torque(ld.body, vec)
 
-        if s.linear_drag or s.angular_drag:
-            for b in self._moving:
-                vel = self._velocity(b.id)
-                i = self._body_index[b.id]
+        for b in self._moving:
+            vel = self._velocity(b.id)
+            i = self._body_index[b.id]
+            if s.linear_drag or s.angular_drag:
                 d.xfrc_applied[i, :3] -= s.linear_drag * vel[3:]
                 d.xfrc_applied[i, 3:] -= s.angular_drag * vel[:3]
+            self._drag_values[b.id] = self._air_drag(b, vel[3:], i, dt)
 
         for c in self._constraints:
             a = c.attachment
@@ -375,6 +413,23 @@ class Simulation:
             self._motor_values[a.id] = (torque, rel)
             self._add_torque(c.body1, torque * axis)
             self._add_torque(c.body2, -torque * axis)
+
+    def _air_drag(self, b: Body, v: np.ndarray, i: int, dt: float) -> tuple[float, float, float]:
+        """Apply F = -½ ρ Cd A |v| v at the body's centre; return (|F|, Cd, A)."""
+        speed = float(np.linalg.norm(v))
+        rho = self.scene.settings.air_density
+        if rho <= 0 or speed < 1e-9:
+            return 0.0, *b.drag(v if speed > 1e-9 else [0.0, 0.0, -1.0])
+        cd, area = b.drag(v / speed)
+        force = 0.5 * rho * cd * area * speed * speed
+        # never more than stops the body within one step (keeps huge Cd values stable)
+        force = min(force, b.mass * speed / dt)
+        self.data.xfrc_applied[i, :3] -= force * v / speed
+        return force, cd, area
+
+    def air_drag(self, body_id: str) -> tuple[float, float, float]:
+        """(drag force magnitude in N, drag coefficient, exposed area in m²) right now."""
+        return self._drag_values.get(body_id, (0.0, 0.0, 0.0))
 
     # ---- results
 
@@ -443,16 +498,17 @@ class Simulation:
     def load_arrows(self) -> list[tuple[str, np.ndarray, np.ndarray]]:
         """(load id, world point, world vector) for each force or torque load."""
         arrows = []
-        for ld, code in self._loads:
+        for ld, signal in self._loads:
             pos, rot = self.body_pose(ld.body)
-            direction = _unit(ld.direction)
-            if ld.frame == "body":
-                direction = rot @ direction
-            value = self._load_values.get(ld.id)
-            if value is None:
-                value = 0.0 if ld.kind == "impulse" else eval_expression(code, self.time)
+            vec = self._load_vectors.get(ld.id)
+            if vec is None:
+                if ld.kind == "impulse":
+                    vec = np.zeros(3)
+                else:
+                    vec = signal(self.time)[0]
+                    vec = rot @ vec if ld.frame == "body" else vec
             point = pos + rot @ ld.point if ld.kind != "torque" else pos
-            arrows.append((ld.id, point, direction * value))
+            arrows.append((ld.id, point, np.asarray(vec, float)))
         return arrows
 
     # ---- recording
@@ -460,7 +516,8 @@ class Simulation:
     def channel_names(self) -> list[str]:
         names = ["t"]
         for b in self._moving:
-            names += [f"{b.name} {k}" for k in ("x", "y", "z", "vx", "vy", "vz", "speed", "wx", "wy", "wz")]
+            names += [f"{b.name} {k}" for k in
+                      ("x", "y", "z", "vx", "vy", "vz", "speed", "wx", "wy", "wz", "drag")]
         for c in self._constraints:
             a = c.attachment
             if a.kind in ("pin", "weld"):
@@ -477,7 +534,8 @@ class Simulation:
         for b in self._moving:
             pos, _ = self.body_pose(b.id)
             vel = self._velocity(b.id)
-            row += [*pos, *vel[3:], float(np.linalg.norm(vel[3:])), *vel[:3]]
+            row += [*pos, *vel[3:], float(np.linalg.norm(vel[3:])), *vel[:3],
+                    self.air_drag(b.id)[0]]
         for c in self._constraints:
             a, r = c.attachment, self._readouts[c.attachment.id]
             if a.kind in ("pin", "weld"):

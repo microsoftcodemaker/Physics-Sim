@@ -65,20 +65,29 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | To | Do |
 | --- | --- |
 | Add a body | **+ Box / + Cylinder / + Sphere** in the toolbar |
-| Move a body | Drag it (snaps to the grid). **Shift**+drag moves it up and down; hold **Alt** to stop snapping. |
-| Rotate | **R** turns the selected body 15° about z; exact angles in the Properties panel |
+| Move a body | With **Select (Q)**, drag it (snaps to the grid); **Shift**+drag moves it up and down. Hold **Alt** to stop snapping. |
+| Move, rotate, scale with handles | Pick **Move (W)**, **Rotate (E)** or **Scale (R)** in the strip on the left of the view, click a body, then drag a handle: arrows or squares to move along an axis or in a plane, rings to turn in 15° steps (outer ring turns in the view), cubes to stretch along the body's own axis (the centre scales evenly). Scaling carries attached points with the surface and keeps the mass. |
+| Rotate 15° | **Shift+R** turns the selected body 15° about z; exact angles in the Properties panel |
 | Rest on the ground | **G** |
+| See where a tool can go | Pick any attachment or load tool: everything it can be put on flashes, the body under the mouse lights up and a dot marks the exact point. Loads only go on bodies that aren't fixed; after the first click of an attachment, that body (or the ground) stops flashing. **Esc** cancels. |
 | Pin / weld | Pick the tool, click the joint point on one body, then click the other body (or the ground). The hinge axis points at you, rounded to the nearest world axis. |
 | Spring / rope / rod | Pick the tool, click one end, then the other end |
 | Force / torque / impulse | Pick the tool, click a point on a body |
 | Edit anything | Select it in the view or the Scene list, change it in Properties |
-| Run | **Space** runs and pauses, **S** steps one frame, **Ctrl+R** stops and returns to editing |
+| Make a load change over time | Select it. **Varies by: expression** takes any formula in `t`; **Shapes** fills in a step, ramp, pulse, sine, square wave, decaying oscillation or frequency sweep. **Varies by: table** uses time points: **Edit table / import CSV…** imports a CSV, TSV or text file (pick the time and value columns; times in ms or minutes are converted), pastes cells from a spreadsheet, or lets you type them. A table can hold one value per row (along Direction) or x, y, z (the whole vector), step or interpolate between points, repeat, and be scaled. A preview under the load shows it over time, with a line at the current simulation time. |
+| Run | The bar under the view: **Run/Pause** (Space), **Step** (S), **Reset** (Ctrl+R), speed, the clock, and **Export CSV**. It shows whether you are editing, running or paused, and stays put when the plots are closed. Also in the **Simulate** menu. |
+| Air drag | On by default: each body gets ½ ρ Cd A v², with the exposed area A and the drag coefficient Cd worked out every step from its shape and direction of travel. Untick **Calculate from shape** on a body to type your own Cd. Air density is in the scene settings (0 for a vacuum). |
 | Read results | Select an item while running to see its forces; tick quantities in Plots; **Ctrl+E** exports CSV |
 | Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
 | Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. |
 | Look from underneath | Orbit below the ground: it turns see-through (the grid fades) and clicks reach the bodies above |
 
-Load magnitudes are expressions in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`.
+Load magnitudes are expressions in `t`, for example `100*sin(2*pi*t)` or `50*(t>1)`, and may
+use `step(t, t0)`, `ramp(t, t0, t1)`, `smoothstep(t, t0, t1)`, `pulse(t, t0, width)`,
+`square(t, period)` and `triangle(t, period)`. A table holds its first value before its first
+point and its last value after its last point (or starts again, with **Repeat**). The
+**Cart push** example drives a cart with a force logged in `examples\data\push_profile.csv`;
+a CSV exported from a run can be imported as a table too.
 Arrows: blue loads, purple torques, orange joint reactions (force on the body named in the
 readout). With arrow scale 0 they size themselves; the status bar shows the scale.
 
@@ -99,7 +108,10 @@ positive when pulling the ends together (a spring in compression reads negative)
 | rod | spatial tendon held at fixed length by a `tendon` equality |
 
 Constraints are made stiffer than MuJoCo's defaults, so joints don't visibly sag. Loads, drag
-and motors are applied as external forces each step. Joint reactions are computed
+and motors are applied as external forces each step. Automatic drag coefficients come from
+Hoerner's *Fluid-Dynamic Drag* for sharp-edged shapes: 0.47 for a sphere, 1.05 for a cube
+face-on (1.17 for a thin plate, less for long blocks end-on), and for cylinders end-on or
+side-on by length to diameter, blended by how much each face shows. Joint reactions are computed
 from the solver's constraint forces via the constraint Jacobian.
 
 ## Checks
@@ -108,17 +120,23 @@ from the solver's constraint forces via the constraint Jacobian.
 pytest                             # physics against hand calculations
 ruff check src tests scripts
 python scripts\check_ui_clipping.py  # opens the app at 3 window sizes; fails on any clipped text
+python scripts\check_interaction.py  # clicks and drags in the real window: tools, handles, CSV import
 python scripts\make_examples.py      # regenerate examples\*.json
 ```
 
-The tests compare against textbook results: free fall, terminal velocity, simple and
+The tests compare against textbook results: free fall, terminal velocity (damping and air
+drag), drag coefficients and silhouette areas, one scene with springs in series and in
+parallel, a rope, a rod, a pin, a weld, several forces, a torque and an impulse at once;
+time tables (momentum = area under the force curve, steps, repeats, x/y/z tables, body
+frame), CSV parsing (headers, ms times, semicolons, decimal commas, spreadsheet paste); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
 
 ## Not yet
 
-- Move/rotate handles in the view (use drag, **R** and the Properties panel), and snapping
-  to other bodies' faces.
+- Snapping to other bodies' faces; local-axis move and rotate handles (they use world axes).
+- Air drag acts at each body's centre, with no aerodynamic moment and no spin drag (use
+  angular damping), and no wind.
 - Restitution (bounciness) and per-pair friction.
 - Prismatic (slider) joints and gears.
 - Motors are a proportional speed controller applied as an external torque; a very high

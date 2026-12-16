@@ -8,19 +8,23 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
-    QDoubleSpinBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QToolBar,
+    QVBoxLayout,
+    QWidget,
 )
 
+from physics_sim.icons import tool_icon
 from physics_sim.panels import PlotPanel, PropertyEditor, SceneTree
 from physics_sim.scene import (
     ATTACHMENT_KINDS,
@@ -33,6 +37,7 @@ from physics_sim.scene import (
     matrix_to_euler_xyz,
 )
 from physics_sim.simulation import Recorder, SceneError, Simulation
+from physics_sim.transport import TransportBar
 from physics_sim.viewport import Viewport
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -58,7 +63,23 @@ class MainWindow(QMainWindow):
         self._tick_count = 0
 
         self.viewport = Viewport(self)
-        self.setCentralWidget(self.viewport)
+        # the select / move / rotate / scale tools sit in a strip down the view's left edge
+        self.tool_bar = QToolBar("Tools")
+        self.tool_bar.setObjectName("Tools")
+        self.tool_bar.setOrientation(Qt.Orientation.Vertical)
+        self.tool_bar.setIconSize(QSize(22, 22))
+        self.tool_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        central = QWidget()
+        self._central = QVBoxLayout(central)
+        self._central.setContentsMargins(0, 0, 0, 0)
+        self._central.setSpacing(0)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self.tool_bar)
+        row.addWidget(self.viewport, 1)
+        self._central.addLayout(row, 1)
+        self.setCentralWidget(central)  # the simulation bar joins below in _build_actions
         self.tree = SceneTree()
         self.props = PropertyEditor()
         self.plots = PlotPanel()
@@ -69,14 +90,9 @@ class MainWindow(QMainWindow):
         self.resizeDocks([self.findChild(QDockWidget, "Plots")],
                          [max(150, min(300, self.height() // 4))], Qt.Orientation.Vertical)
 
-        self.time_label = QLabel("t = 0.000 s   (editing)")
-        self.time_label.setMinimumWidth(
-            self.time_label.fontMetrics().horizontalAdvance(
-                "t = 0000.000 s   paused  (slower than real time)") + 8)
         self.arrow_label = QLabel()
         self.arrow_label.setStyleSheet("padding: 0 10px;")
         self.statusBar().addPermanentWidget(self.arrow_label)
-        self.statusBar().addPermanentWidget(self.time_label)
 
         self._build_actions()
         self._connect()
@@ -131,7 +147,7 @@ class MainWindow(QMainWindow):
         self.undo_action = self._act("&Undo", self.undo, "Ctrl+Z")
         self.redo_action = self._act("&Redo", self.redo, "Ctrl+Y")
         self.delete_action = self._act("&Delete", self.delete_selected, "Delete")
-        self.rotate_action = self._act("&Rotate 15° about z", self.rotate_selected, "R")
+        self.rotate_action = self._act("&Rotate 15° about z", self.rotate_selected, "Shift+R")
         self.ground_action = self._act("Place on &ground", self.place_on_ground, "G")
         self.duplicate_action = self._act("D&uplicate", self.duplicate_selected, "Ctrl+D")
         for a in (self.undo_action, self.redo_action, None, self.delete_action,
@@ -161,8 +177,24 @@ class MainWindow(QMainWindow):
 
         self.mode_group = QActionGroup(self)
         self.mode_actions: dict[str, QAction] = {}
+        tools = (
+            ("select", "Q", ("Select (Q): click to select, drag a body to slide it on the grid, "
+                            "Shift+drag to lift it")),
+            ("move", "W", "Move (W): drag an arrow or square on the selected body"),
+            ("rotate", "E", "Rotate (E): drag a ring on the selected body"),
+            ("scale", "R", ("Scale (R): drag a cube on the selected body, or the centre to "
+                           "scale evenly")),
+        )
+        for mode, key, tip in tools:
+            a = self._act(mode.capitalize(), lambda _=False, m=mode: self.set_mode(m), key,
+                          checkable=True, tip=tip)
+            a.setIcon(tool_icon(mode))
+            self.mode_group.addAction(a)
+            self.mode_actions[mode] = a
+            self.tool_bar.addAction(a)
+            if mode != "select":
+                self.edit_actions.append(a)
         tips = {
-            "select": "Select and drag bodies (Esc)",
             "pin": "Hinge: click the pivot on one body, then the other body or the ground",
             "weld": "Rigid joint: click the joint point, then the other body",
             "spring": "Spring: click one end, then the other",
@@ -172,7 +204,7 @@ class MainWindow(QMainWindow):
             "torque": "Torque: click a body",
             "impulse": "Impulse: click a point on a body",
         }
-        for i, mode in enumerate(("select", *ATTACHMENT_KINDS, *LOAD_KINDS)):
+        for mode in (*ATTACHMENT_KINDS, *LOAD_KINDS):
             if mode in ("pin", "force"):
                 tb.addSeparator()
             a = self._act(mode.capitalize(), lambda _=False, m=mode: self.set_mode(m),
@@ -180,29 +212,24 @@ class MainWindow(QMainWindow):
             self.mode_group.addAction(a)
             self.mode_actions[mode] = a
             tb.addAction(a)
-            if mode != "select":
-                self.edit_actions.append(a)
+            self.edit_actions.append(a)
         self.mode_actions["select"].setChecked(True)
-        tb = QToolBar("Simulate")
-        tb.setObjectName("Simulate")
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.addToolBar(tb)
-        self.sim_bar = tb
-        self._bars_wrapped = False
 
+        # Simulation controls: their own menu, and a bar between the view and the plots
         self.run_action = self._act("▶ Run", self.toggle_run, "Space", tip="Run or pause (Space)")
-        self.step_action = self._act("Step", self.step_once, "S", tip="Advance one frame")
+        self.step_action = self._act("Step", self.step_once, "S",
+                                     tip="Advance one frame and pause (S)")
         self.reset_action = self._act("■ Reset", self.reset_sim, "Ctrl+R",
-                                      tip="Stop and return to editing")
-        for a in (self.run_action, self.step_action, self.reset_action):
-            tb.addAction(a)
-        tb.addWidget(QLabel(" Speed "))
-        self.speed = QDoubleSpinBox()
-        self.speed.setRange(0.05, 10)
-        self.speed.setValue(1.0)
-        self.speed.setSingleStep(0.25)
-        self.speed.setSuffix(" ×")
-        tb.addWidget(self.speed)
+                                      tip="Stop and go back to editing (Ctrl+R)")
+        self.export_action.setToolTip("Save every recorded quantity to a CSV file (Ctrl+E)")
+        sim_menu = QMenu("&Simulate", self)
+        for a in (self.run_action, self.step_action, self.reset_action, None,
+                  self.export_action):
+            sim_menu.addSeparator() if a is None else sim_menu.addAction(a)
+        mb.insertMenu(help_menu.menuAction(), sim_menu)
+        self.transport = TransportBar(self.run_action, self.step_action, self.reset_action,
+                                      self.export_action)
+        self._central.addWidget(self.transport)
         self.edit_actions += [self.undo_action, self.redo_action, self.delete_action,
                               self.rotate_action, self.ground_action, self.duplicate_action]
 
@@ -262,6 +289,8 @@ class MainWindow(QMainWindow):
         self._show_properties()
 
     def set_mode(self, mode: str) -> None:
+        if self.sim is not None and mode != "select":
+            return
         self.mode_actions[mode].setChecked(True)
         self.viewport.set_mode(mode)
 
@@ -399,30 +428,39 @@ class MainWindow(QMainWindow):
         self.props.set_editable(False)
         return True
 
+    def _set_running(self, running: bool, slow: bool = False) -> None:
+        """Keep the Run/Pause button, the state chip and the clock in step."""
+        self.running = running
+        self.run_action.setText("❚❚ Pause" if running else "▶ Run")
+        self.transport.set_running(running)
+        if self.sim is None:
+            self.transport.show_state("editing", 0.0)
+        else:
+            self.transport.show_state("running" if running else "paused", self.sim.time,
+                                      slow and running)
+
     def toggle_run(self) -> None:
         if self.running:
-            self.running = False
+            self._set_running(False)
         elif self._start():
-            self.running = True
-        self.run_action.setText("❚❚ Pause" if self.running else "▶ Run")
+            self._set_running(True)
 
     def step_once(self) -> None:
         if self._start():
-            self.running = False
-            self.run_action.setText("▶ Run")
+            self._set_running(False)
             self._advance()
 
     def reset_sim(self) -> None:
         self.running = False
-        self.run_action.setText("▶ Run")
         self.sim = None
         self.viewport.set_simulation(None)
         self.viewport.set_selection(self.selected)
         for a in self.edit_actions:
             a.setEnabled(True)
         self.props.set_editable(True)
+        self.props.set_time(None)
         self._update_readout()
-        self.time_label.setText("t = 0.000 s   (editing)")
+        self._set_running(False)
 
     def fire_impulse(self, load_id: str) -> None:
         if self.sim is None:
@@ -436,18 +474,16 @@ class MainWindow(QMainWindow):
 
     def _advance(self) -> None:
         sim = self.sim
-        steps = max(1, round(self.speed.value() / FPS / sim.model.opt.timestep))
+        steps = max(1, round(self.transport.speed_value() / FPS / sim.model.opt.timestep))
         start = time.perf_counter()
         try:
             sim.step(steps)
         except Exception as exc:  # noqa: BLE001 - e.g. a load expression failing at some t
-            self.running = False
-            self.run_action.setText("▶ Run")
+            self._set_running(False)
             QMessageBox.warning(self, "Simulation stopped", str(exc))
             return
         if not np.all(np.isfinite(sim.data.qpos)):
-            self.running = False
-            self.run_action.setText("▶ Run")
+            self._set_running(False)
             QMessageBox.warning(self, "Simulation became unstable",
                                 "Positions are no longer finite. Try a smaller time step, "
                                 "a lower motor gain or softer springs.")
@@ -459,10 +495,9 @@ class MainWindow(QMainWindow):
             self.plots.update_data(self.recorder)
         self._update_readout()
         slow = (time.perf_counter() - start) * FPS > 1
-        self.time_label.setText(
-            f"t = {sim.time:.3f} s   {'running' if self.running else 'paused'}"
-            f"{'  (slower than real time)' if slow and self.running else ''}"
-        )
+        self.transport.show_state("running" if self.running else "paused", sim.time,
+                                  slow and self.running)
+        self.props.set_time(sim.time)
 
     def _update_readout(self) -> None:
         sim, item = self.sim, self.scene.item(self.selected) if self.selected else None
@@ -479,6 +514,9 @@ class MainWindow(QMainWindow):
                 f"velocity  {fmt(vel[3:])} m/s   |v| {np.linalg.norm(vel[3:]):.3f}",
                 f"ang. vel  {fmt(vel[:3])} rad/s",
             ]
+            force, cd, area = sim.air_drag(item.id)
+            if self.scene.settings.air_density > 0:
+                lines.append(f"air drag  {force:.3f} N   (Cd {cd:.2f}, A {area:.4g} m²)")
         elif isinstance(item, Load):
             arrows = {lid: vec for lid, _, vec in sim.load_arrows()}
             vec = arrows.get(item.id, np.zeros(3))
@@ -571,21 +609,6 @@ class MainWindow(QMainWindow):
         if name:
             self.recorder.save_csv(name)
             self.statusBar().showMessage(f"Wrote {len(self.recorder.rows)} rows to {name}")
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._wrap_toolbars()
-
-    def _wrap_toolbars(self) -> None:
-        """Put the Simulate toolbar on its own row when both do not fit on one."""
-        need = self.build_bar.sizeHint().width() + self.sim_bar.sizeHint().width() + 24
-        wrap = need > self.width()
-        if wrap != self._bars_wrapped:
-            self._bars_wrapped = wrap
-            if wrap:
-                self.insertToolBarBreak(self.sim_bar)
-            else:
-                self.removeToolBarBreak(self.sim_bar)
 
     def _update_title(self) -> None:
         name = self.path.name if self.path else "Untitled"

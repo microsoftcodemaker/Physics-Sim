@@ -1,4 +1,4 @@
-"""3D view: draws the scene, picks surface points, drags bodies."""
+"""3D view: draws the scene, picks surface points, drags, moves, turns and scales bodies."""
 
 from __future__ import annotations
 
@@ -12,8 +12,14 @@ from pyvistaqt import QtInteractor
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 from vtkmodules.vtkRenderingCore import vtkCellPicker
 
-from physics_sim.scene import TWO_POINT_KINDS, Body, Scene
-from physics_sim.simulation import Simulation
+from physics_sim.gizmo import Gizmo
+from physics_sim.scene import ATTACHMENT_KINDS, LOAD_KINDS, TWO_POINT_KINDS, Body, Scene
+from physics_sim.simulation import LoadSignal, Simulation
+
+TRANSFORM_TOOLS = ("move", "rotate", "scale")
+PLACE_TOOLS = (*ATTACHMENT_KINDS, *LOAD_KINDS)
+TARGET_COLOR = "#22D3EE"  # pulsing overlay on what the current tool can be put on
+TARGET_PAD = 0.006  # m the overlay stands off the body's surface
 
 SELECT_COLOR = "#FFD400"
 ATTACHMENT_COLORS = {
@@ -141,8 +147,10 @@ class _Style(vtkInteractorStyleTrackballCamera):
     def _move(self, *_):
         if self._claimed:
             self.viewport._on_drag(*self._pos())
-        else:
-            self.OnMouseMove()
+            return
+        if self.GetState() == 0:  # no button held: just hovering
+            self.viewport._on_hover(*self._pos())
+        self.OnMouseMove()
 
     def _release(self, *_):
         if self._claimed:
@@ -184,6 +192,12 @@ class Viewport(QWidget):
         self._marker = None
         self._peaks = {"force": 0.0, "torque": 0.0}  # largest values drawn so far
         self._scene_size = 1.0
+        self._targets: dict[str | None, pv.Actor] = {}  # pulsing overlays, by body id
+        self._hover_target: str | None | bool = False  # False: not over a target
+        self._pulse_phase = 0.0
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(40)
+        self._pulse.timeout.connect(self._pulse_step)
 
         self._arrow = _unit_arrow()
         self._spring = _unit_spring()
@@ -196,12 +210,18 @@ class Viewport(QWidget):
         p.enable_anti_aliasing("ssaa")
         self._style = _Style()
         self._style.setup(self)
-        p.iren.interactor.SetInteractorStyle(self._style)
+        # Set through PyVista: it re-applies its stored style after every double-click
+        # (to check for charts), which would otherwise drop this one for its own.
+        p.iren.style = self._style
         self._picker = vtkCellPicker()
         self._picker.SetTolerance(0.0005)
         self._below_ground: bool | None = None
         p.renderer.AddObserver("StartEvent", self._on_render_start)
         self._setup_view_axes()
+        self.gizmo = Gizmo(self)
+        self._hover_marker = p.add_mesh(pv.Sphere(radius=1.0), color=TARGET_COLOR,
+                                        pickable=False, reset_camera=False, lighting=False)
+        self._hover_marker.visibility = False
         self.reset_camera()
 
     def _setup_view_axes(self) -> None:
@@ -316,6 +336,7 @@ class Viewport(QWidget):
         The plane is back-face culled, so it vanishes on its own from below; here the
         grid fades and the plane stops catching clicks meant for the bodies above it.
         """
+        self.gizmo.place()
         if self._ground_actor is None:
             return
         below = self.plotter.camera.position[2] < 0
@@ -356,6 +377,12 @@ class Viewport(QWidget):
         self._set_marker(None)
         hints = {
             "select": "Drag a body to move it on the grid; Shift+drag moves it up and down.",
+            "move": "Drag an arrow to move along it, or a square to move in that plane "
+                    "(Alt: no snapping).",
+            "rotate": "Drag a ring to turn about that axis, or the outer ring to turn in "
+                      "the view, in 15° steps (Alt: free).",
+            "scale": "Drag a cube to stretch along that axis, or the centre to scale "
+                     "evenly (Alt: no snapping).",
             "force": "Click a point on a body to apply a force there.",
             "torque": "Click a body to apply a torque.",
             "impulse": "Click a point on a body to add an impulse.",
@@ -366,7 +393,13 @@ class Viewport(QWidget):
             hint = f"Click where the {mode} goes, on the first body (or the ground)."
         else:
             hint = hints.get(mode, "")
+        if mode in TRANSFORM_TOOLS and not isinstance(self.scene.item(self.selected), Body):
+            hint = "Click a body to show its handles. " + hint
+        if mode in PLACE_TOOLS:
+            hint += "  The flashing outlines show where it can go."
         self.status.emit(hint)
+        self._update_targets()
+        self._update_gizmo()
 
     def set_simulation(self, sim: Simulation | None) -> None:
         self.sim = sim
@@ -377,7 +410,118 @@ class Viewport(QWidget):
     def set_selection(self, item_id: str) -> None:
         self.selected = item_id
         self._apply_selection_style()
+        self._update_gizmo()
         self.plotter.render()
+
+    def to_display(self, points) -> np.ndarray:
+        """World points to display pixels (origin bottom left, device pixels)."""
+        ren = self.plotter.renderer
+        out = []
+        for p in np.atleast_2d(np.asarray(points, float)):
+            ren.SetWorldPoint(p[0], p[1], p[2], 1.0)
+            ren.WorldToDisplay()
+            out.append(ren.GetDisplayPoint()[:2])
+        return np.array(out, float)
+
+    def ray(self, x: float, y: float) -> tuple[np.ndarray, np.ndarray]:
+        return self._ray(x, y)
+
+    # ---- tool feedback
+
+    def _gizmo_body(self) -> Body | None:
+        if self.sim is not None or self.mode not in TRANSFORM_TOOLS:
+            return None
+        item = self.scene.item(self.selected) if self.selected else None
+        return item if isinstance(item, Body) else None
+
+    def _update_gizmo(self) -> None:
+        b = self._gizmo_body()
+        self.gizmo.set(self.mode if b is not None else None, b)
+
+    def _valid_targets(self) -> list[str | None]:
+        """Body ids (None: the ground) the current placement tool can be clicked on."""
+        if self.sim is not None or self.mode not in PLACE_TOOLS:
+            return []
+        if self.mode in LOAD_KINDS:
+            return [b.id for b in self.scene.bodies if not b.fixed]
+        first = self._pending[0] if self._pending is not None else False
+        targets: list[str | None] = [b.id for b in self.scene.bodies if b.id != first]
+        if first is not None:  # one end must be on a body
+            targets.append(None)
+        return targets
+
+    def _update_targets(self) -> None:
+        """Rebuild the pulsing overlays on everything the current tool can go on."""
+        p = self.plotter
+        for actor in self._targets.values():
+            p.remove_actor(actor, render=False)
+        self._targets = {}
+        self._hover_target = False
+        self._hover_marker.visibility = False
+        for target in self._valid_targets():
+            if target is None:
+                mesh = pv.Plane(center=(0, 0, 0.004), direction=(0, 0, 1), i_size=10, j_size=10)
+                matrix = np.eye(4)
+            else:
+                b = self.scene.body(target)
+                padded = Body(name="", shape=b.shape, size=list(b.size))
+                if b.shape == "box":
+                    padded.size = [v + 2 * TARGET_PAD for v in b.size]
+                else:
+                    padded.size[0] += TARGET_PAD
+                    padded.size[1] += 2 * TARGET_PAD
+                mesh = body_mesh(padded)
+                matrix = pose_matrix(b.position, b.matrix())
+            actor = p.add_mesh(mesh, color=TARGET_COLOR, opacity=0.3, pickable=False,
+                               lighting=False, reset_camera=False)
+            actor.user_matrix = matrix
+            self._targets[target] = actor
+        if self._targets:
+            self._pulse_phase = 0.0
+            self._pulse.start()
+            self._pulse_step()
+        else:
+            self._pulse.stop()
+            p.render()
+
+    def _pulse_step(self) -> None:
+        self._pulse_phase += self._pulse.interval() / 1000
+        wave = 0.5 + 0.5 * math.sin(2 * math.pi * 1.3 * self._pulse_phase)
+        for target, actor in self._targets.items():
+            if target == self._hover_target and self._hover_target is not False:
+                opacity = 0.55
+            else:
+                opacity = (0.03 + 0.10 * wave) if target is None else (0.15 + 0.45 * wave)
+            actor.prop.opacity = opacity
+        self.plotter.render()
+
+    def _on_hover(self, x: int, y: int) -> None:
+        """Mouse moving with no button held: light up handles and placement targets."""
+        if self.gizmo.handles:
+            h, _ = self.gizmo.handle_at(x, y)
+            if self.gizmo.set_hover(h):
+                self.plotter.ren_win.SetCurrentCursor(VTK_CURSOR_HAND if h else
+                                                      VTK_CURSOR_DEFAULT)
+                self.plotter.render()
+            return
+        if not self._targets:
+            return
+        hit, item = self._pick(x, y)
+        on_target = hit is not None and item in self._targets
+        if on_target:
+            size = 0.018 * max(0.5, self._scene_size) ** 0.5
+            self._hover_marker.user_matrix = pose_matrix(hit, np.eye(3) * size)
+        self._hover_marker.visibility = on_target
+        target = item if on_target else False
+        if target != self._hover_target:
+            self._hover_target = target
+            if on_target:
+                what = {"spring": "an end of the spring", "rope": "an end of the rope",
+                        "rod": "an end of the rod"}.get(self.mode, f"the {self.mode}")
+                self.status.emit(f"Click to put {what} here, on "
+                                 f"{self.scene.body_name(item)}.")
+        if not self._pulse.isActive():
+            self.plotter.render()
 
     def view_axis(self) -> list[float]:
         """The world axis closest to the viewing direction (pointing at the viewer)."""
@@ -455,6 +599,8 @@ class Viewport(QWidget):
             )
         self.update_poses()
         self._apply_selection_style()
+        self._update_targets()
+        self._update_gizmo()
         p.render()
 
     def update_poses(self, render: bool = False) -> None:
@@ -505,20 +651,18 @@ class Viewport(QWidget):
                 if b is None:
                     actor.visibility = False
                     continue
-                d = np.asarray(ld.direction, float)
-                d = d / (np.linalg.norm(d) or 1)
-                if ld.frame == "body":
-                    d = b.matrix() @ d
                 try:
-                    from physics_sim.simulation import compile_expression, eval_expression
-
-                    value = eval_expression(compile_expression(ld.magnitude, ld.name), 0.0)
-                except ValueError:
-                    value = 0.0
+                    vec = LoadSignal(ld)(0.0)[0]
+                    if not np.any(vec) and ld.uses_table():
+                        # a table starting at zero: show where it is heading instead
+                        vec = LoadSignal(ld)(float(ld.table[-1][0]))[0]
+                except (ValueError, ArithmeticError, TypeError):
+                    vec = np.zeros(3)
+                if ld.frame == "body":
+                    vec = b.matrix() @ vec
                 if ld.kind == "impulse":
-                    value = value / 0.05  # draw impulses as if spread over 50 ms
+                    vec = vec / 0.05  # draw impulses as if spread over 50 ms
                 pt = b.position if ld.kind == "torque" else b.to_world(ld.point)
-                vec = d * value
             kind = "torque" if ld.kind == "torque" else "force"
             arrows_to_place.append((actor, pt, np.asarray(vec, float), kind))
         self._place_arrows(arrows_to_place)
@@ -625,8 +769,19 @@ class Viewport(QWidget):
     # ---- mouse handling (called by _Style)
 
     def _on_press(self, x: int, y: int, shift: bool) -> bool:
+        if self.gizmo.handles:
+            handle, near = self.gizmo.handle_at(x, y)
+            if handle is not None:
+                self.gizmo.begin(handle, x, y, near, self.scene)
+                self._drag = {"gizmo": True, "body": self.gizmo.body, "moved": False}
+                return True
         hit, item = self._pick(x, y)
-        if self.sim is not None or self.mode == "select":
+        if self.mode in ("rotate", "scale") and self.sim is None:
+            if hit is None or item is None:
+                return False
+            self.itemClicked.emit(item)  # select it: its handles appear
+            return True
+        if self.sim is not None or self.mode in ("select", "move"):
             if hit is None or item is None:
                 return False  # empty space or ground: rotate the camera
             self.itemClicked.emit(item)
@@ -644,6 +799,10 @@ class Viewport(QWidget):
             if item is None:
                 self.status.emit("Loads go on bodies, not the ground.")
                 return True
+            if item not in self._targets:
+                self.status.emit(f"{self.scene.body_name(item)} is fixed in place, so a load "
+                                 "on it does nothing. Untick 'Fixed in place' first.")
+                return True
             self.loadRequested.emit(self.mode, item, hit)
             return True
 
@@ -651,6 +810,7 @@ class Viewport(QWidget):
         if self._pending is None:
             self._pending = (item, hit)
             self._set_marker(hit)
+            self._update_targets()  # the first body (or the ground) is no longer a target
             what = "the second end" if self.mode in TWO_POINT_KINDS else "the body to connect to"
             self.status.emit(f"Now click {what} (Esc cancels).")
             return True
@@ -668,6 +828,18 @@ class Viewport(QWidget):
         if drag is None:
             return
         b: Body = drag["body"]
+        if drag.get("gizmo"):
+            free = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.AltModifier)
+            if self.gizmo.move_to(x, y, self.scene, self._snap, free):
+                drag["moved"] = True
+                if self.gizmo.tool == "scale":
+                    self._body_actors[b.id].GetMapper().SetInputData(body_mesh(b))
+                self.update_poses(render=True)
+                self.bodyDragged.emit(b.id)
+                if self.gizmo.tool == "rotate":
+                    self.status.emit(f"Turned {self.gizmo.drag.get('angle', 0):+.0f}°"
+                                     " (Alt: free).")
+            return
         origin, direction = self._ray(x, y)
         grab = drag["grab"]
         if drag["vertical"]:
@@ -694,6 +866,9 @@ class Viewport(QWidget):
 
     def _on_release(self) -> None:
         drag, self._drag = self._drag, None
+        if drag is not None and drag.get("gizmo"):
+            self.gizmo.end()
+            self.plotter.render()
         if drag is not None and drag["moved"]:
             self.dragFinished.emit(drag["body"].id)
 
@@ -701,4 +876,4 @@ class Viewport(QWidget):
         if self._pending is not None:
             self._pending = None
             self._set_marker(None)
-            self.set_mode(self.mode)
+            self.set_mode(self.mode)  # also restores the targets

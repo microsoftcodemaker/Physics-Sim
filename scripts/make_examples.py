@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
+from physics_sim.profiles import build_table, parse_table_text
 from physics_sim.scene import Body, Scene
 
 OUT = Path(__file__).resolve().parents[1] / "examples"
@@ -110,9 +111,50 @@ def four_bar() -> Scene:
     return s
 
 
+def write_push_profile() -> Path:
+    """A sample measured push, as a rig might log it: time in ms and an extra column."""
+    path = OUT / "data" / "push_profile.csv"
+    path.parent.mkdir(exist_ok=True)
+    lines = ["# hand push on a cart, logged at 50 Hz", "time_ms,force_N,handle_angle_deg"]
+    for i in range(201):
+        t = i * 0.02
+        if t < 0.4:
+            f = 220 * t  # build up to the break-away push
+        elif t < 0.8:
+            f = 88 - 70 * (t - 0.4)  # ease off once it moves
+        elif t < 2.6:
+            f = 60 + 4 * math.sin(2 * math.pi * 1.6 * t)  # walking pace, a little uneven
+        elif t < 3.0:
+            f = 60 * (3.0 - t) / 0.4  # let go
+        else:
+            f = 0.0
+        lines.append(f"{t * 1000:.0f},{f:.2f},{12 + 3 * math.sin(t):.1f}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def cart_push() -> Scene:
+    """A cart pushed by a force table imported from examples/data/push_profile.csv."""
+    s = Scene()
+    s.settings.ground_friction = 0.5
+    cart = s.add_body("box", position=[-3.0, 0, 0.1], mass=10.0)
+    cart.name = "Cart"
+    cart.size = [0.6, 0.4, 0.2]
+    cart.friction = 0.5
+    path = write_push_profile()
+    names, rows = parse_table_text(path.read_text(encoding="utf-8"))
+    table = build_table(rows, names.index("time_ms"), [names.index("force_N")], time_scale=1e-3)
+    push = s.add_load("force", cart.id, point=[-0.3, 0, 0.05], direction=[1, 0, 0],
+                      source="table", table=table, table_name=path.name)
+    push.name = "Hand push"
+    gust = s.add_load("force", cart.id, direction=[0, 1, 0], magnitude="15*pulse(t, 1.5, 0.3)")
+    gust.name = "Side bump"
+    return s
+
+
 def main() -> None:
     OUT.mkdir(exist_ok=True)
-    for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar):
+    for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push):
         fn().save(OUT / f"{fn.__name__}.json")
         print("wrote", fn.__name__)
 

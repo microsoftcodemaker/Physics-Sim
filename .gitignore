@@ -10,3 +10,4 @@ dist/
 *.csv
 .vscode/
 .idea/
+!examples/data/*.csv

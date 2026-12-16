@@ -13,8 +13,10 @@ G = 9.81
 
 
 def scene_without_ground(**settings) -> Scene:
+    """No ground and no air (hand calculations below assume a vacuum unless they set air)."""
     s = Scene()
     s.settings.ground = False
+    s.settings.air_density = 0.0
     for k, v in settings.items():
         setattr(s.settings, k, v)
     return s
@@ -123,6 +125,47 @@ def test_drag_gives_terminal_velocity():
     run(sim, 5.0)
     vz = sim.sample()[sim.channel_names().index("Sphere1 vz")]
     assert vz == pytest.approx(-G / 2.0, rel=1e-2)
+
+
+def test_air_drag_coefficients_from_shape():
+    from physics_sim.scene import shape_drag
+
+    cd, area = shape_drag("box", [0.2, 0.2, 0.2], [0, 0, 1])
+    assert (cd, area) == pytest.approx((1.05, 0.04))
+    # a cube corner first shows its hexagonal silhouette, sqrt(3) faces
+    assert shape_drag("box", [0.2, 0.2, 0.2], [1, 1, 1])[1] == pytest.approx(0.04 * math.sqrt(3))
+    assert shape_drag("box", [1, 1, 0.001], [0, 0, 1])[0] == pytest.approx(1.17, abs=0.01)
+    assert shape_drag("sphere", [0.1], [0, 1, 0]) == pytest.approx((0.47, math.pi * 0.01))
+    cd_end, a_end = shape_drag("cylinder", [0.05, 1.0], [0, 0, 1])
+    cd_side, a_side = shape_drag("cylinder", [0.05, 1.0], [1, 0, 0])
+    assert a_end == pytest.approx(math.pi * 0.05**2) and a_side == pytest.approx(0.1)
+    # length / diameter = 10
+    assert cd_end == pytest.approx(0.99) and cd_side == pytest.approx(0.82)
+
+
+def test_air_drag_gives_terminal_velocity():
+    m, r, rho = 0.1, 0.1, 1.225
+    s = scene_without_ground(air_density=rho)
+    s.add_body("sphere", mass=m, position=[0, 0, 500])
+    sim = Simulation(s)
+    run(sim, 8.0)
+    vz = sim.sample()[sim.channel_names().index("Sphere1 vz")]
+    v_terminal = math.sqrt(2 * m * G / (rho * 0.47 * math.pi * r * r))
+    assert vz == pytest.approx(-v_terminal, rel=1e-3)
+    force, cd, _area = sim.air_drag(s.bodies[0].id)
+    assert force == pytest.approx(m * G, rel=1e-3) and cd == 0.47
+
+
+def test_drag_coefficient_override():
+    m = 0.2
+    s = scene_without_ground(air_density=1.225)
+    b = s.add_body("box", mass=m, position=[0, 0, 500])
+    b.size = [0.3, 0.2, 0.05]  # falls flat: 0.3 x 0.2 face down
+    b.auto_drag, b.drag_coefficient = False, 2.0
+    sim = Simulation(s)
+    run(sim, 8.0)
+    vz = sim.sample()[sim.channel_names().index("Box1 vz")]
+    assert vz == pytest.approx(-math.sqrt(2 * m * G / (1.225 * 2.0 * 0.06)), rel=1e-3)
 
 
 # ----------------------------------------------------------------- attachments
@@ -256,6 +299,68 @@ def test_recorder_csv(tmp_path):
     assert lines[0].startswith("t,Box1 x")
     assert len(lines) == 4
     assert rec.column("t")[-1] == pytest.approx(0.03)
+
+
+def test_many_attachments_and_loads_at_once():
+    """Springs in parallel and in series, a rope, a rod, a pin, a weld, two forces on
+    one body, a torque and an impulse, all in one scene. After the impulse's swing
+    dies away, each part must carry what statics says it should."""
+    s = scene_without_ground(linear_drag=1.0, angular_drag=0.5)
+    ma, mb, mc, md = 2.0, 1.0, 0.5, 1.5
+
+    # chain: ground -spring- A -rope- B -rod- C, with C pushed up by two forces
+    a = s.add_body("box", mass=ma, position=[0, 0, 2.0])
+    b = s.add_body("sphere", mass=mb, position=[0, 0, 1.4])
+    c = s.add_body("sphere", mass=mc, position=[0, 0, 0.9])
+    chain = s.add_attachment("spring", point_a=[0, 0, 3.0], body_b=a.id, point_b=[0, 0, 0.1],
+                             stiffness=800.0, damping=40.0)
+    rope = s.add_attachment("rope", body_a=a.id, point_a=[0, 0, -0.1], body_b=b.id,
+                            point_b=[0, 0, 0.1])
+    rod = s.add_attachment("rod", body_a=b.id, point_a=[0, 0, -0.1], body_b=c.id,
+                           point_b=[0, 0, 0.1])
+    s.add_load("force", c.id, direction=[0, 0, 1], magnitude="1.0")
+    s.add_load("force", c.id, direction=[0, 0, 1], magnitude="0.5*(t>1)")
+    s.add_load("torque", a.id, direction=[0, 0, 1], magnitude="0.2")
+    s.add_load("impulse", c.id, direction=[1, 0, 0], magnitude="0.3", fire_time=0.5)
+
+    # D hangs from two springs side by side
+    d = s.add_body("box", mass=md, position=[2.0, 0, 2.0])
+    k1, k2 = 300.0, 500.0
+    for x, k in ((-0.08, k1), (0.08, k2)):
+        s.add_attachment("spring", point_a=[2.0 + x, 0, 3.0], body_b=d.id,
+                         point_b=[x, 0, 0.1], stiffness=k, damping=20.0)
+
+    # E pinned at its top end, with F welded to its foot, both pushed sideways by P
+    me, mf, length, push = 1.0, 0.5, 1.0, 3.0
+    e = s.add_body("box", mass=me, position=[4.0, 0, 2.5])
+    e.size = [0.04, 0.04, length]
+    f = s.add_body("box", mass=mf, position=[4.0, 0, 2.0])
+    f.size = [0.1, 0.1, 0.1]
+    pin = s.add_attachment("pin", point_a=[4.0, 0, 3.0], body_b=e.id, axis=[0, 1, 0])
+    weld = s.add_attachment("weld", body_a=e.id, point_a=[0, 0, -0.5], body_b=f.id)
+    s.add_load("force", f.id, direction=[1, 0, 0], magnitude=str(push))
+
+    sim = Simulation(s)
+    run(sim, 20.0)
+    assert np.all(np.isfinite(sim.data.qpos))
+    out = sim.readouts()
+    up = 1.5
+    assert out[chain.id].tension == pytest.approx((ma + mb + mc) * G - up, rel=1e-2)
+    assert out[rope.id].tension == pytest.approx((mb + mc) * G - up, rel=1e-2)
+    assert out[rod.id].tension == pytest.approx(mc * G - up, rel=1e-2)
+    # steady spin where the torque balances the angular damping: 0.2 = 0.5 w
+    assert sim._velocity(a.id)[2] == pytest.approx(0.4, rel=1e-2)
+    # the impulse's swing has died away
+    assert np.linalg.norm(sim._velocity(c.id)[3:]) < 1e-3
+    # parallel springs: deflection m g / (k1 + k2)
+    assert sim.body_pose(d.id)[0][2] == pytest.approx(2.0 - md * G / (k1 + k2), abs=1e-3)
+    # pendulum held aside: P L cos(th) = (me L/2 + mf L) g sin(th)
+    theta = math.atan2(push, (me / 2 + mf) * G)
+    _, rot = sim.body_pose(e.id)
+    foot = -rot[:, 2]  # the bar's own z axis points from foot to pin
+    assert math.atan2(foot[0], -foot[2]) == pytest.approx(theta, abs=2e-3)
+    assert np.allclose(out[pin.id].force, [-push, 0, (me + mf) * G], atol=0.05)
+    assert np.allclose(out[weld.id].force[[0, 2]], [-push, mf * G], atol=0.05)
 
 
 # -------------------------------------------------------------------- examples
