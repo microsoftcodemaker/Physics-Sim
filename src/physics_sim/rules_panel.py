@@ -36,9 +36,10 @@ def action_targets(scene: Scene, kind: str) -> list[tuple[str, str]]:
     if kind in ("on", "off"):
         return ([(ld.name, ld.id) for ld in scene.loads if ld.kind != "impulse"]
                 + [(f"{a.name} motor", a.id) for a in scene.attachments
-                   if a.kind == "pin" and a.motor != "none"])
+                   if a.kind in ("pin", "slider") and a.motor != "none"])
     if kind == "break":
-        return [(a.name, a.id) for a in scene.attachments]
+        return ([(a.name, a.id) for a in scene.attachments]
+                + [(cp.name, cp.id) for cp in scene.couplings])
     if kind == "fire":
         return [(ld.name, ld.id) for ld in scene.loads if ld.kind == "impulse"]
     return []

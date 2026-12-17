@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+mesh = ["coacd>=1.0"]  # convex decomposition of concave imported meshes
 
 [project.scripts]
 physics-sim = "physics_sim.__main__:main"

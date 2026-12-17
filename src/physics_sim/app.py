@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -12,10 +12,18 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QDockWidget,
+    QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -32,6 +40,7 @@ from physics_sim.scene import (
     LOAD_KINDS,
     SHAPES,
     Body,
+    Coupling,
     Load,
     Scene,
     euler_xyz_to_matrix,
@@ -157,6 +166,9 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self.export_action = self._act("Export &CSV…", self.export_csv, "Ctrl+E")
         file_menu.addAction(self.export_action)
+        self.import_mesh_action = self._act("Import &mesh (STL, OBJ)…", self.import_mesh,
+                                            "Ctrl+I", tip="Add a body shaped like a mesh file")
+        file_menu.addAction(self.import_mesh_action)
         file_menu.addSeparator()
         file_menu.addAction(self._act("&Quit", self.close, "Ctrl+Q"))
 
@@ -167,8 +179,13 @@ class MainWindow(QMainWindow):
         self.rotate_action = self._act("&Rotate 15° about z", self.rotate_selected, "Shift+R")
         self.ground_action = self._act("Place on &ground", self.place_on_ground, "G")
         self.duplicate_action = self._act("D&uplicate", self.duplicate_selected, "Ctrl+D")
+        self.group_action = self._act("&Group bodies…", self.group_bodies, "Ctrl+G",
+                                      tip="Join bodies into one rigid body")
+        self.ungroup_action = self._act("U&ngroup", lambda: self.ungroup(self.selected),
+                                        "Ctrl+Shift+G", tip="Split a group back into its parts")
         for a in (self.undo_action, self.redo_action, None, self.delete_action,
-                  self.duplicate_action, self.rotate_action, self.ground_action):
+                  self.duplicate_action, self.rotate_action, self.ground_action, None,
+                  self.group_action, self.ungroup_action):
             edit.addSeparator() if a is None else edit.addAction(a)
 
         view = mb.addMenu("&View")
@@ -214,6 +231,12 @@ class MainWindow(QMainWindow):
         tips = {
             "pin": "Hinge: click the pivot on one body, then the other body or the ground",
             "weld": "Rigid joint: click the joint point, then the other body",
+            "slider": ("Slider: click a point on the rail body (or the ground), then the body "
+                       "that slides; it slides along the axis pointing at you"),
+            "ball": ("Ball joint: click the centre of the joint on one body (or the ground), "
+                     "then the other body; they keep every turn"),
+            "coupling": ("Coupling (gears, belt, rack and pinion): click a pin or slider, "
+                         "then the joint it drives"),
             "spring": "Spring: click one end, then the other",
             "rope": "Rope (pulls only): click one end, then the other",
             "rod": "Rigid rod (fixed length): click one end, then the other",
@@ -221,7 +244,7 @@ class MainWindow(QMainWindow):
             "torque": "Torque: click a body",
             "impulse": "Impulse: click a point on a body",
         }
-        for mode in (*ATTACHMENT_KINDS, *LOAD_KINDS):
+        for mode in (*ATTACHMENT_KINDS, "coupling", *LOAD_KINDS):
             if mode in ("pin", "force"):
                 tb.addSeparator()
             a = self._act(mode.capitalize(), lambda _=False, m=mode: self.set_mode(m),
@@ -259,7 +282,9 @@ class MainWindow(QMainWindow):
         vars_action.setIcon(tool_icon("sliders"))
         self.transport.add_panel_button(vars_action)
         self.edit_actions += [self.undo_action, self.redo_action, self.delete_action,
-                              self.rotate_action, self.ground_action, self.duplicate_action]
+                              self.rotate_action, self.ground_action, self.duplicate_action,
+                              self.group_action, self.ungroup_action,
+                              self.import_mesh_action]
 
         QShortcut(QKeySequence("Esc"), self, self._escape)
 
@@ -269,6 +294,7 @@ class MainWindow(QMainWindow):
         vp.bodyDragged.connect(lambda _: self.props.refresh_values())
         vp.dragFinished.connect(lambda _: self._commit(structural=False))
         vp.attachmentRequested.connect(self._create_attachment)
+        vp.couplingRequested.connect(self._create_coupling)
         vp.loadRequested.connect(self._create_load)
         vp.status.connect(lambda msg: self.statusBar().showMessage(msg))
         vp.arrowScale.connect(self.arrow_label.setText)
@@ -278,6 +304,7 @@ class MainWindow(QMainWindow):
         self.variables.parameterChanged.connect(self._parameter_changed)
         self.rules.changed.connect(self._variables_changed)
         self.props.fireImpulse.connect(self.fire_impulse)
+        self.props.ungroupRequested.connect(self.ungroup)
 
     # --------------------------------------------------------------- editing
 
@@ -379,10 +406,11 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("At least one end must be on a body.")
             return
         body_a, body_b = self.scene.body(a), self.scene.body(b)
-        local_a = list(body_a.to_local(pa) if body_a else pa)
-        local_b = list(body_b.to_local(pb) if body_b else pb)
+        # exactly the named point when the click snapped to one
+        local_a = [float(v) for v in (self.viewport.local_point(a, pa) if body_a else pa)]
+        local_b = [float(v) for v in (self.viewport.local_point(b, pb) if body_b else pb)]
         kw = {"body_a": a, "body_b": b, "point_a": local_a, "point_b": local_b}
-        if kind == "pin":
+        if kind in ("pin", "slider"):
             kw["axis"] = self.viewport.view_axis()
         att = self.scene.add_attachment(kind, **kw)
         self.set_mode("select")
@@ -392,9 +420,20 @@ class MainWindow(QMainWindow):
             f"Added {att.name}: {self.scene.body_name(a)} – {self.scene.body_name(b)}."
         )
 
+    def _create_coupling(self, joint_a: str, joint_b: str) -> None:
+        if joint_a == joint_b:
+            self.statusBar().showMessage("Pick two different joints to couple.")
+            return
+        cp = self.scene.add_coupling(joint_a, joint_b)
+        self.set_mode("select")
+        self._commit()
+        self.select(cp.id)
+        a, b = self.scene.item(joint_a), self.scene.item(joint_b)
+        self.statusBar().showMessage(f"Added {cp.name}: {b.name} moves {cp.ratio:g} × "
+                                     f"{a.name}. Set the ratio in Properties.")
+
     def _create_load(self, kind, body_id, point) -> None:
-        b = self.scene.body(body_id)
-        kw = {"point": list(b.to_local(point))}
+        kw = {"point": [float(v) for v in self.viewport.local_point(body_id, point)]}
         if kind == "torque":
             kw = {"direction": self.viewport.view_axis()}
         ld = self.scene.add_load(kind, body_id, **kw)
@@ -413,14 +452,169 @@ class MainWindow(QMainWindow):
         b = self.scene.item(self.selected)
         if self.sim is not None or not isinstance(b, Body):
             return
-        data = json.loads(json.dumps(b.__dict__))
+        data = asdict(b)
         data.pop("id")
         data["name"] = self.scene.unique_name(b.shape.capitalize())
+        data["parts"] = [Body(**part) for part in data["parts"]]
         copy = Body(**data)
         copy.position = [b.position[0] + 0.4, b.position[1], b.position[2]]
         self.scene.bodies.append(copy)
         self._commit()
         self.select(copy.id)
+
+    def import_mesh(self, path: str | None = None, **options) -> None:
+        """Add a body from an STL or OBJ file: pick the file, then units, scale, density
+        and whether to split a concave shape into convex pieces."""
+        from physics_sim import mesh as meshes
+
+        if self.sim is not None:
+            return
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Import mesh", "",
+                                                  "Meshes (*.stl *.obj);;All files (*)")
+            if not path:
+                return
+        try:
+            raw, faces = meshes.read_mesh(path)
+        except meshes.MeshError as exc:
+            QMessageBox.warning(self, "Import mesh", str(exc))
+            return
+        if not options:
+            options = self._mesh_options(raw, faces)
+            if options is None:
+                return
+        try:
+            body = meshes.mesh_body(path, **options)
+        except (meshes.MeshError, ValueError) as exc:
+            QMessageBox.warning(self, "Import mesh", str(exc))
+            return
+        body.name = self.scene.unique_name(body.name.replace(" ", "_") or "Mesh")
+        self.scene.bodies.append(body)
+        self._commit()
+        self.select(body.id)
+        closed = meshes.is_closed(np.asarray(body.mesh_faces))
+        what = meshes.describe(np.asarray(body.mesh_vertices), np.asarray(body.mesh_faces))
+        self.statusBar().showMessage(
+            f"Imported {body.name}: {what}, "
+            f"{body.mass:.4g} kg."
+            + ("" if closed else " The surface isn't closed, so its mass and inertia are "
+                                 "those of its convex hull."))
+
+    def _mesh_options(self, raw, faces) -> dict | None:
+        from physics_sim import mesh as meshes
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Import mesh")
+        form = QFormLayout(dialog)
+        size = float(np.ptp(raw, axis=0).max())
+        units = QComboBox()
+        units.addItems(list(meshes.UNITS))
+        units.setCurrentText(meshes.nearest_unit(size))
+        units.setToolTip("The file's length unit (it has none of its own): CAD files are "
+                         "often in mm")
+        scale = QDoubleSpinBox()
+        scale.setRange(1e-4, 1e4)
+        scale.setDecimals(4)
+        scale.setValue(1.0)
+        density = QDoubleSpinBox()
+        density.setRange(1.0, 30000.0)
+        density.setDecimals(0)
+        density.setSingleStep(100)
+        density.setValue(1000.0)
+        density.setSuffix(" kg/m³")
+        density.setToolTip("Water 1000, ABS plastic 1050, aluminium 2700, steel 7850")
+        split = QCheckBox("Split into convex pieces (CoACD)")
+        split.setEnabled(meshes.can_decompose())
+        split.setToolTip("Collisions use each piece's convex hull: split a concave shape (a cup, "
+                         "a U-channel) so things can sit inside it."
+                         + ("" if meshes.can_decompose() else
+                            " Not installed: pip install coacd"))
+        preview = QLabel()
+        preview.setWordWrap(True)
+        try:
+            unit_volume = meshes.solid_properties(raw, faces)[0]
+        except meshes.MeshError:
+            unit_volume = float(np.prod(np.ptp(raw, axis=0)))
+
+        def update():
+            k = meshes.UNITS[units.currentText()] * scale.value()
+            volume = unit_volume * k**3
+            dims = " × ".join(f"{x:.3g}" for x in np.ptp(raw * k, axis=0))
+            preview.setText(f"{dims} m, {volume * density.value():.4g} kg")
+
+        form.addRow("Units", units)
+        form.addRow("Scale", scale)
+        form.addRow("Density", density)
+        form.addRow(split)
+        form.addRow("Becomes", preview)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        for w in (units,):
+            w.currentTextChanged.connect(update)
+        for w in (scale, density):
+            w.valueChanged.connect(update)
+        update()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return {"units": units.currentText(), "scale": scale.value(),
+                "density": density.value(), "split": split.isChecked()}
+
+    def group_bodies(self, ids: list[str] | None = None) -> None:
+        """Join bodies into one rigid body: those given, or those picked in a dialog."""
+        if self.sim is not None:
+            return
+        if ids is None:
+            ids = self._pick_bodies()
+            if ids is None:
+                return
+        group, note = self.scene.group(ids)
+        if group is None:
+            self.statusBar().showMessage(note)
+            return
+        self._commit()
+        self.select(group.id)
+        self.statusBar().showMessage(
+            f"Grouped {', '.join(p.name for p in group.parts)} into {group.name}.{note} "
+            "Formulas that read a part by name now need the group's name.")
+
+    def _pick_bodies(self) -> list[str] | None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Group bodies")
+        lay = QVBoxLayout(dialog)
+        lay.addWidget(QLabel("Tick the bodies to join into one rigid body:"))
+        listing = QListWidget()
+        for b in self.scene.bodies:
+            if b.driven or b.is_group:
+                continue
+            item = QListWidgetItem(f"{b.name}  ({b.shape}{', fixed' if b.fixed else ''})")
+            item.setData(Qt.ItemDataRole.UserRole, b.id)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if b.id == self.selected
+                               else Qt.CheckState.Unchecked)
+            listing.addItem(item)
+        lay.addWidget(listing)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        lay.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return [listing.item(i).data(Qt.ItemDataRole.UserRole) for i in range(listing.count())
+                if listing.item(i).checkState() == Qt.CheckState.Checked]
+
+    def ungroup(self, group_id: str) -> None:
+        g = self.scene.item(group_id)
+        if self.sim is not None or not isinstance(g, Body) or not g.is_group:
+            self.statusBar().showMessage("Select a group to ungroup it.")
+            return
+        parts = self.scene.ungroup(group_id)
+        self._commit()
+        self.select(parts[0].id)
+        self.statusBar().showMessage(f"Split {g.name} into {', '.join(p.name for p in parts)}.")
 
     def rotate_selected(self) -> None:
         b = self.scene.item(self.selected)
@@ -595,6 +789,14 @@ class MainWindow(QMainWindow):
             force, cd, area = sim.air_drag(item.id)
             if self.scene.settings.air_density > 0:
                 lines.append(f"air drag  {force:.3f} N   (Cd {cd:.2f}, A {area:.4g} m²)")
+        elif isinstance(item, Coupling):
+            load_a, load_b = sim.coupling_loads(item.id)
+            for side, jid, load in (("A", item.joint_a, load_a), ("B", item.joint_b, load_b)):
+                j = self.scene.item(jid)
+                unit = "N" if j.kind == "slider" else "N·m"
+                lines.append(f"on {side} ({j.name})  {load:+.3f} {unit}")
+            if item.id in sim.broken:
+                lines = ["BROKEN by a rule: the joints move on their own."]
         elif isinstance(item, Load):
             arrows = {lid: vec for lid, _, vec in sim.load_arrows()}
             vec = arrows.get(item.id, np.zeros(3))
@@ -603,7 +805,13 @@ class MainWindow(QMainWindow):
             r = sim.readouts().get(item.id)
             if r is None:
                 lines.append("Not simulated (both ends fixed).")
-            elif item.kind in ("pin", "weld"):
+            elif item.kind == "ball":
+                lines += [
+                    f"force on {self.scene.body_name(r.on_body)}:",
+                    f"  F  {fmt(r.force)} N   |F| {np.linalg.norm(r.force):.3f}",
+                    "  (a ball joint carries no moment)",
+                ]
+            elif item.kind in ("pin", "weld", "slider"):
                 lines += [
                     f"force on {self.scene.body_name(r.on_body)}:",
                     f"  F  {fmt(r.force)} N   |F| {np.linalg.norm(r.force):.3f}",
@@ -611,6 +819,22 @@ class MainWindow(QMainWindow):
                 ]
                 if item.kind == "pin":
                     lines.append(f"angle  {r.angle:.2f} °  (turn since the start)")
+                if item.sprung():
+                    unit = "N" if item.kind == "slider" else "N·m"
+                    lines.append(f"spring {sim.joint_spring(item.id):+.3f} {unit}"
+                                 "  (joint spring and damper)")
+                if item.limited():
+                    unit = "N" if item.kind == "slider" else "N·m"
+                    lines.append(f"stop   {r.limit_force:+.3f} {unit}"
+                                 + ("   AT AN END STOP" if r.at_limit else "   (clear)"))
+                if item.kind == "slider":
+                    lines.append(f"position {r.position:.4f} m  (travel since the start)")
+                    if item.motor != "none":
+                        lines.append(f"motor  {r.motor_torque:.3f} N at {r.motor_speed:.3f} m/s")
+                        if r.target is not None:
+                            unit = "m" if item.motor == "position" else "m/s"
+                            lines.append(f"target {r.target:.4f} {unit}"
+                                         + ("   STALLED at max force" if r.stalled else ""))
                 if item.kind == "pin" and item.motor != "none":
                     lines.append(f"motor  {r.motor_torque:.3f} N·m at {r.motor_speed:.3f} rad/s")
                     if r.target is not None:

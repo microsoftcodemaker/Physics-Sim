@@ -64,18 +64,18 @@ def click(display_xy, wait=True) -> None:
     app.processEvents()
 
 
-def drag(start, end, steps=12) -> None:
+def drag(start, end, steps=12, button=Qt.MouseButton.LeftButton) -> None:
     w = vp.plotter.interactor
     QTest.qWait(QApplication.doubleClickInterval() + 50)
     a, b = qt_point(start), qt_point(end)
     QTest.mouseMove(w, a)
     app.processEvents()
-    QTest.mousePress(w, Qt.MouseButton.LeftButton, pos=a)
+    QTest.mousePress(w, button, pos=a)
     for i in range(1, steps + 1):
         p = a + (b - a) * (i / steps)
         QTest.mouseMove(w, p)
         app.processEvents()
-    QTest.mouseRelease(w, Qt.MouseButton.LeftButton, pos=b)
+    QTest.mouseRelease(w, button, pos=b)
     app.processEvents()
 
 
@@ -130,7 +130,7 @@ def placement() -> None:
     check(vp._pulse.isActive(), "force: the targets pulse")
     hover(display([2.0, 2.0, 0.0]))  # move away first: the mouse is already over Box1
     hover(display(side(a)))
-    check(vp._hover_marker.visibility and vp._hover_target == a.id,
+    check(vp._hover_marker.visibility and vp._hover_target[0] == a.id,
           "force: hovering a body marks the point and lights it up")
     hover(display([2.0, 2.0, 0.0]))
     check(not vp._hover_marker.visibility, "force: hovering the ground shows no marker")
@@ -455,6 +455,489 @@ def paths() -> None:
     win.reset_sim()
 
 
+def view_controls() -> None:
+    """Right-drag pans (the scene follows the cursor), even after a double-click; a right
+    click alone does nothing; the wheel still zooms."""
+    from PySide6.QtGui import QWheelEvent
+
+    win.dirty = False
+    win.new_scene()
+    win.add_body("box")
+    win._commit()
+    vp.reset_camera()
+    app.processEvents()
+    cam = vp.plotter.camera
+    w = vp.plotter.interactor
+    # a double-click on empty space makes PyVista re-apply its stored style
+    QTest.qWait(QApplication.doubleClickInterval() + 50)
+    size = vp.plotter.ren_win.GetSize()
+    empty = qt_point((size[0] - 40, size[1] - 40))  # top right: clear of the corner axes
+    # what Qt sends for a real double-click (QTest.mouseDClick adds an extra press)
+    for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                 QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease):
+        held = (Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease
+                else Qt.MouseButton.LeftButton)
+        QApplication.sendEvent(w, QMouseEvent(kind, QPointF(empty), w.mapToGlobal(QPointF(empty)),
+                                              Qt.MouseButton.LeftButton, held,
+                                              Qt.KeyboardModifier.NoModifier))
+        app.processEvents()
+    check(vp.plotter.iren.interactor.GetInteractorStyle() is vp._style
+          and vp._style.GetState() == 0,
+          "after a double-click the view still uses our mouse mapping")
+
+    focal0, pos0 = np.array(cam.focal_point), np.array(cam.position)
+    dist0 = np.linalg.norm(pos0 - focal0)
+    vp.plotter.render()
+    probe = focal0.copy()  # the scene point at the centre of the view
+    start = display(probe)
+    end = start + np.array([120.0, -60.0])
+    drag(start, end, button=Qt.MouseButton.RightButton)
+    focal1, pos1 = np.array(cam.focal_point), np.array(cam.position)
+    moved = focal1 - focal0
+    view_dir = (focal0 - pos0) / dist0
+    check(np.linalg.norm(moved) > 1e-3 and abs(moved @ view_dir) < 1e-6 * max(1, dist0),
+          f"right-drag moves the focal point sideways ({np.linalg.norm(moved):.3f} m)")
+    check(abs(np.linalg.norm(pos1 - focal1) - dist0) < 1e-9 * max(1, dist0)
+          and np.allclose(pos1 - pos0, moved, atol=1e-9),
+          "right-drag keeps the camera's distance and direction: a pan, not a zoom")
+    follow = display(probe) - end
+    check(np.linalg.norm(follow) < 3, f"the scene follows the cursor (off by {follow} px)")
+
+    focal1, pos1 = np.array(cam.focal_point), np.array(cam.position)
+    pt = qt_point(start)
+    selected = win.selected
+    QTest.qWait(QApplication.doubleClickInterval() + 50)
+    QTest.mouseClick(w, Qt.MouseButton.RightButton, pos=pt)
+    app.processEvents()
+    check(np.allclose(cam.focal_point, focal1) and np.allclose(cam.position, pos1)
+          and win.selected == selected and vp._style.GetState() == 0,
+          "a right click without movement changes nothing")
+
+    before = np.linalg.norm(np.array(cam.position) - np.array(cam.focal_point))
+    ptf = QPointF(pt)
+    wheel = QWheelEvent(ptf, w.mapToGlobal(ptf), QPoint(0, 0), QPoint(0, 120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                        Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(w, wheel)
+    app.processEvents()
+    after = np.linalg.norm(np.array(cam.position) - np.array(cam.focal_point))
+    check(after < before * 0.99, f"the wheel still zooms ({before:.2f} m -> {after:.2f} m)")
+    shot("right_pan")
+
+
+def welds() -> None:
+    """Welds read as rigid joints: a seam between bodies, a fixed-support symbol on the
+    ground, and the welded pair picked out when selected."""
+    from physics_sim.scene import Scene
+    from physics_sim.viewport import SELECT_COLOR
+
+    s = Scene()
+    col = s.add_body("box", position=[0, 0, 0.5], size=[0.3, 0.3, 1.0])
+    arm = s.add_body("box", position=[0.45, 0, 0.85], size=[0.6, 0.15, 0.15])
+    seam = s.add_attachment("weld", body_a=col.id, point_a=[0.15, 0, 0.35], body_b=arm.id,
+                            point_b=[-0.3, 0, 0])
+    base = s.add_attachment("weld", body_a=None, point_a=[0, 0, 0], body_b=col.id,
+                            point_b=[0, 0, -0.5])
+    win.dirty = False
+    win._load_scene(s, None)
+    app.processEvents()
+    check(len(vp._att_actors[seam.id]) == 1 and vp._att_actors[seam.id][0].visibility,
+          "a body-to-body weld draws a seam")
+    ring = vp._att_actors[seam.id][0].user_matrix
+    check(abs(np.linalg.norm(ring[:3, 2]) - np.linalg.norm(ring[:3, 0])) < 1e-9
+          and abs(ring[:3, 2] @ [1, 0, 0]) > 0.99 * np.linalg.norm(ring[:3, 2]),
+          "the seam lies flat in the plane where the arm meets the column")
+    parts = vp._att_actors[base.id]
+    check(len(parts) == 3 and parts[0].visibility and parts[1].visibility
+          and not parts[2].visibility,
+          "a weld to the ground draws a hatched support (no leader: it is on the ground)")
+    check(not vp._links[seam.id].visibility, "no centre line until the weld is selected")
+    win.select(seam.id)
+    app.processEvents()
+    tinted = [vp._body_actors[i].prop.show_edges
+              and vp._body_actors[i].prop.edge_color == pv_color(SELECT_COLOR)
+              for i in (col.id, arm.id)]
+    check(all(tinted) and vp._links[seam.id].visibility,
+          "selecting a weld tints both bodies and draws the line between their centres")
+    shot("weld_selected")
+    win.select(base.id)
+    app.processEvents()
+    check(vp._links[base.id].visibility and not vp._links[seam.id].visibility,
+          "selecting the ground weld moves the line to it")
+    win.toggle_run()
+    win._advance()
+    win.sim.break_attachment(seam.id)
+    win._advance()
+    win.toggle_run()
+    check(not vp._att_actors[seam.id][0].visibility, "a broken weld disappears")
+    win.reset_sim()
+    check(vp._att_actors[seam.id][0].visibility, "Reset brings it back")
+
+
+def snaps() -> None:
+    """Tools show snap dots; a click near a named point stores exactly that point."""
+    win.dirty = False
+    win.new_scene()
+    win.add_body("box")
+    b = win.scene.bodies[0]
+    b.position, b.size = [0.0, 0.0, 0.25], [0.4, 0.3, 0.5]
+    win._commit()
+    vp.reset_camera()
+    app.processEvents()
+    check(not vp._snap_actors, "no snap dots without a tool")
+    win.set_mode("force")
+    app.processEvents()
+    check(len(vp._snap_actors) == 2, "the force tool shows the box's snap dots")
+    top = display(b.to_world([0, 0, 0.25])) + np.array([4.0, 3.0])
+    hover(top)
+    check(vp._snap_label.GetVisibility() and vp._snap_label.GetInput().strip()
+          == "Top face centre", "near the top face centre, the label names it")
+    shot("snap_label")
+    click(top)
+    ld = win.scene.loads[0]
+    check(ld.point == [0.0, 0.0, 0.25], f"the force is placed at exactly (0, 0, h/2): {ld.point}")
+    win.set_mode("pin")
+    app.processEvents()
+    click(display(b.to_world([0.2, 0, 0])) + np.array([3.0, -2.0]))
+    click(display([0.6, -0.3, 0.0]))
+    pin = win.scene.attachments[0]
+    check(pin.point_a == [0.2, 0.0, 0.0], f"the pin snaps to the right face centre: {pin.point_a}")
+    check(not vp._snap_actors, "snap dots go once the tool is done")
+    win.select(pin.id)
+    app.processEvents()
+    guides = vp._guides[pin.id]
+    check(guides[0][0].GetVisibility() and guides[2][0].GetVisibility()
+          and guides[3][0].GetVisibility(),
+          "a selected pin shows its anchor dot, turn arrow and distance to the centre")
+    shot("pin_selected")
+
+
+def sliders() -> None:
+    """The slider tool: two clicks at snap points, a rail and carriage, and it slides."""
+    win.dirty = False
+    win.new_scene()
+    win.add_body("box")
+    win.add_body("box")
+    bed, cart = win.scene.bodies
+    bed.position, bed.size, bed.fixed = [0.0, 0.0, 0.1], [1.2, 0.3, 0.2], True
+    cart.position = [0.0, -0.5, 0.1]
+    win._commit()
+    vp.reset_camera()
+    app.processEvents()
+    win.set_mode("slider")
+    app.processEvents()
+    click(display(bed.to_world([0, 0, 0.1])) + np.array([3.0, 2.0]))  # top face centre
+    click(display(cart.to_world([0, 0, 0.1])) + np.array([-2.0, 3.0]))
+    sl = next((a for a in win.scene.attachments if a.kind == "slider"), None)
+    check(sl is not None and sl.point_a == [0.0, 0.0, 0.1] and sl.point_b == [0.0, 0.0, 0.1],
+          f"a slider placed at two snap points: {sl and (sl.point_a, sl.point_b)}")
+    win.select(sl.id)
+    app.processEvents()
+    check(all(a.visibility for a in vp._att_actors[sl.id]), "a slider draws a rail and carriage")
+    # 20 N beats the ground friction on the 1 kg cart (0.8 × 9.81 ≈ 7.8 N)
+    sl.axis, sl.motor, sl.motor_torque = [1.0, 0.0, 0.0], "force", 20.0
+    win._commit()
+    win.toggle_run()
+    for _ in range(30):
+        win._advance()
+    win.toggle_run()
+    r = win.sim.readouts()[sl.id]
+    check(r.position > 0.05 and abs(win.sim.body_pose(cart.id)[0][1] + 0.5) < 1e-3,
+          f"the cart slides along x only: {r.position:.3f} m")
+    check("position" in win.props.readout.text(), "the readout gives the slider's position")
+    shot("slider")
+    win.reset_sim()
+
+
+def balls() -> None:
+    """The ball tool: snap to a corner, draw a ball in a socket, and swing freely."""
+    win.dirty = False
+    win.new_scene()
+    win.add_body("box")
+    win.add_body("box")
+    post, arm = win.scene.bodies
+    post.position, post.size, post.fixed = [0.0, 0.0, 0.5], [0.1, 0.1, 1.0], True
+    arm.position, arm.size = [0.35, 0.0, 1.0], [0.5, 0.1, 0.1]
+    win._commit()
+    vp.reset_camera()
+    app.processEvents()
+    win.set_mode("ball")
+    app.processEvents()
+    click(display(post.to_world([0, 0, 0.5])) + np.array([2.0, 3.0]))  # top face centre
+    click(display(arm.to_world([0, 0, 0])))
+    ball = next((a for a in win.scene.attachments if a.kind == "ball"), None)
+    check(ball is not None and ball.point_a == [0.0, 0.0, 0.5],
+          f"a ball joint placed at the post's top: {ball and ball.point_a}")
+    win.select(ball.id)
+    app.processEvents()
+    check(all(a.visibility for a in vp._att_actors[ball.id]), "a ball joint draws a ball and socket")
+    win.toggle_run()
+    for _ in range(25):
+        win._advance()
+    win.toggle_run()
+    tip = win.sim.body_pose(arm.id)[0]
+    check(tip[2] < 0.95 and abs(np.linalg.norm(tip - [0, 0, 1.0]) - 0.35) < 5e-3,
+          f"the arm swings down about the joint, keeping its distance: z = {tip[2]:.3f}")
+    check("no moment" in win.props.readout.text(), "the readout says it carries no moment")
+    shot("ball")
+    win.reset_sim()
+
+
+def limits() -> None:
+    """End stops: ticked in Properties, drawn when selected, and they stop the joint."""
+    from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox
+
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    arm = s.add_body("box", position=[0.25, 0, 1], size=[0.5, 0.05, 0.05])
+    pin = s.add_attachment("pin", body_a=None, point_a=[0, 0, 1], body_b=arm.id,
+                           axis=[0, 1, 0])
+    win.dirty = False
+    win._load_scene(s, None)
+    win.select(pin.id)
+    app.processEvents()
+    rows = {win.props.form.labelForField(w).text(): w for w in
+            (win.props.form.itemAt(i, win.props.form.ItemRole.FieldRole).widget()
+             for i in range(win.props.form.rowCount()))
+            if w is not None and win.props.form.labelForField(w) is not None}
+    check("Max angle" in rows, "a pin offers min and max angle stops")
+    row = rows["Max angle"]
+    row.findChild(QDoubleSpinBox).setValue(40.0)
+    row.findChild(QCheckBox).setChecked(True)
+    app.processEvents()
+    pin = win.scene.attachments[0]
+    check(pin.limit_hi == 40.0 and pin.limit_lo is None, f"ticking Max angle sets it: {pin.limit_hi}")
+    win.select(pin.id)
+    app.processEvents()
+    check(pin.id in vp._stops and vp._stops[pin.id].GetVisibility(),
+          "the selected pin shows its allowed range")
+    win.toggle_run()
+    for _ in range(60):
+        win._advance()
+    win.toggle_run()
+    r = win.sim.readouts()[pin.id]
+    check(abs(r.angle - 40.0) < 0.3 and "AT AN END STOP" in win.props.readout.text(),
+          f"the arm stops at 40°: {r.angle:.2f}°")
+    shot("limits")
+    win.reset_sim()
+
+
+def couplings() -> None:
+    """The coupling tool: click two pins' dots; the gears then turn at the ratio."""
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    s.settings.ground = False
+    g1 = s.add_body("cylinder", position=[0, 0, 1])
+    g1.size = [0.1, 0.03, 0.0]
+    g2 = s.add_body("cylinder", position=[0.31, 0, 1])
+    g2.size = [0.2, 0.03, 0.0]
+    p1 = s.add_attachment("pin", body_a=None, point_a=[0, 0, 1], body_b=g1.id, axis=[0, 0, 1],
+                          motor="speed", motor_speed=3.0, motor_torque=20.0)
+    p2 = s.add_attachment("pin", body_a=None, point_a=[0.31, 0, 1], body_b=g2.id,
+                          axis=[0, 0, 1])
+    win.dirty = False
+    win._load_scene(s, None)
+    vp.reset_camera()
+    app.processEvents()
+    win.set_mode("coupling")
+    app.processEvents()
+    check(set(vp._joint_targets) == {p1.id, p2.id}, "the coupling tool flashes both pins")
+    click(display([0, 0, 1]) + np.array([4.0, 3.0]))
+    check(set(vp._joint_targets) == {p2.id}, "after the first click only the other pin flashes")
+    click(display([0.31, 0, 1]) + np.array([-3.0, 2.0]))
+    cp = win.scene.couplings[0] if win.scene.couplings else None
+    check(cp is not None and (cp.joint_a, cp.joint_b, cp.ratio) == (p1.id, p2.id, -1.0)
+          and win.selected == cp.id, "two clicks make a gear pair, selected")
+    check(not vp._joint_targets, "the dots go once it is made")
+    win.toggle_run()
+    for _ in range(40):
+        win._advance()
+    win.toggle_run()
+    r = win.sim.readouts()
+    check(abs(r[p2.id].angle / r[p1.id].angle + 1.0) < 2e-3,
+          f"the gears turn at -1: {r[p2.id].angle:.1f}° vs {r[p1.id].angle:.1f}°")
+    check("on B (Pin2)" in win.props.readout.text(), "the readout gives what each joint gets")
+    shot("coupling")
+    win.reset_sim()
+
+
+def form_rows() -> dict:
+    """Properties rows by label."""
+    form = win.props.form
+    out = {}
+    for i in range(form.rowCount()):
+        item = form.itemAt(i, form.ItemRole.FieldRole)
+        w = item.widget() if item is not None else None
+        label = form.labelForField(w) if w is not None else None
+        if label is not None:
+            out[label.text()] = w
+    return out
+
+
+def joint_springs() -> None:
+    """A torsion spring set in Properties swings the arm back towards its rest angle."""
+    from PySide6.QtWidgets import QDoubleSpinBox
+
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    s.settings.gravity = [0.0, 0.0, 0.0]
+    s.settings.ground = False
+    disc = s.add_body("cylinder", position=[0, 0, 1])
+    pin = s.add_attachment("pin", body_a=None, point_a=[0, 0, 1], body_b=disc.id,
+                           axis=[0, 0, 1], joint_rest=20.0)
+    win.dirty = False
+    win._load_scene(s, None)
+    win.select(pin.id)
+    app.processEvents()
+    rows = form_rows()
+    check({"Torsion spring", "Rest angle", "Joint damping"} <= set(rows),
+          "a pin offers a torsion spring, rest angle and damping")
+    spin = rows["Torsion spring"]
+    spin = spin if isinstance(spin, QDoubleSpinBox) else spin.findChild(QDoubleSpinBox)
+    spin.setValue(0.4)
+    app.processEvents()
+    pin = win.scene.attachments[0]
+    check(pin.joint_stiffness == 0.4 and pin.sprung(), "setting it in Properties stores it")
+    win.select(pin.id)
+    win.toggle_run()
+    for _ in range(15):
+        win._advance()
+    win.toggle_run()
+    angle = win.sim.readouts()[pin.id].angle
+    check(angle > 1.0 and "spring" in win.props.readout.text(),
+          f"the spring turns the disc towards 20°: {angle:.1f}°")
+    shot("joint_spring")
+    win.reset_sim()
+
+
+def materials() -> None:
+    """Bounce set in Properties makes a dropped ball bounce; pairs are added in settings."""
+    from PySide6.QtWidgets import QDoubleSpinBox, QPushButton
+
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    s.settings.air_density = 0.0
+    ball = s.add_body("sphere", position=[0, 0, 0.6])
+    win.dirty = False
+    win._load_scene(s, None)
+    win.select(ball.id)
+    app.processEvents()
+    rows = form_rows()
+    check({"Bounce e", "Rolling friction"} <= set(rows), "a body offers bounce and rolling friction")
+    spin = rows["Bounce e"]
+    spin = spin if isinstance(spin, QDoubleSpinBox) else spin.findChild(QDoubleSpinBox)
+    spin.setValue(0.8)
+    app.processEvents()
+    check(win.scene.bodies[0].restitution == 0.8, "setting Bounce e stores it")
+    win.toggle_run()
+    best, hit = 0.0, False
+    for _ in range(80):
+        win._advance()
+        z = win.sim.body_pose(ball.id)[0][2] - 0.1
+        hit = hit or z < 2e-3
+        if hit:
+            best = max(best, z)
+    win.toggle_run()
+    check(0.25 < best < 0.40, f"the ball bounces back to about e² × 0.5 m = 0.32 m: {best:.3f} m")
+    win.reset_sim()
+    win.select("")
+    app.processEvents()
+    add = next(b for b in win.props.findChildren(QPushButton)
+               if b.text() == "+ Friction for a pair")
+    add.click()
+    app.processEvents()
+    check(win.scene.settings.pair_friction == [[ball.id, "", 0.5]],
+          "settings add a friction for a pair (ball and ground)")
+    shot("materials")
+
+
+def groups() -> None:
+    """Group bodies; the group takes loads at its parts' snap points; no scale handles;
+    Ungroup in Properties splits it again."""
+    from PySide6.QtWidgets import QPushButton
+
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    a = s.add_body("box", position=[0, 0, 0.3], size=[0.2, 0.2, 0.6], mass=1.0)
+    b = s.add_body("box", position=[0, 0, 0.7], size=[0.5, 0.3, 0.2], mass=1.0)
+    win.dirty = False
+    win._load_scene(s, None)
+    win.group_bodies([a.id, b.id])
+    app.processEvents()
+    g = win.scene.bodies[0]
+    check(len(win.scene.bodies) == 1 and g.is_group and win.selected == g.id,
+          "two bodies become one group, selected")
+    vp.reset_camera()
+    win.set_mode("force")
+    app.processEvents()
+    top = g.to_world([0, 0, 0.8 - g.position[2]])  # Box2's top face centre
+    click(display(top) + np.array([3.0, 2.0]))
+    ld = win.scene.loads[0] if win.scene.loads else None
+    check(ld is not None and ld.body == g.id
+          and np.allclose(g.to_world(ld.point), top, atol=1e-9),
+          "a force snaps to a part's top face centre on the group")
+    win.select(g.id)
+    win.set_mode("scale")
+    app.processEvents()
+    check(not vp.gizmo.handles, "a group shows no scale handles")
+    win.set_mode("select")
+    win.select(g.id)
+    app.processEvents()
+    shot("group")
+    button = next(x for x in win.props.findChildren(QPushButton) if x.text() == "Ungroup")
+    button.click()
+    app.processEvents()
+    check([x.name for x in win.scene.bodies] == ["Box1", "Box2"]
+          and win.scene.loads[0].body == win.scene.bodies[1].id,
+          "Ungroup gives back the parts, the force on the part nearest it")
+
+
+def meshes() -> None:
+    """Import an STL in mm: it lands on the ground, takes a force at a snap point, falls."""
+    import tempfile
+
+    import pyvista as pv
+
+    folder = Path(tempfile.mkdtemp())
+    path = folder / "bracket.stl"
+    pv.Cube(x_length=300, y_length=200, z_length=100, center=(40, 0, 0)).triangulate().save(path)
+    win.dirty = False
+    win.new_scene()
+    win.import_mesh(str(path), units="mm", scale=1.0, density=1000.0, split=False)
+    app.processEvents()
+    b = win.scene.bodies[0] if win.scene.bodies else None
+    check(b is not None and b.is_mesh and abs(b.mass - 6.0) < 1e-9
+          and abs(b.position[2] - 0.05) < 1e-9 and win.selected == b.id,
+          "an STL in mm imports at 6 kg, resting on the ground, selected")
+    vp.reset_camera()
+    win.set_mode("force")
+    app.processEvents()
+    check(len(vp._snap_actors) == 2, "the mesh shows its snap dots")
+    corner = b.to_world([0.15, -0.1, 0.05])
+    click(display(corner) + np.array([2.0, 2.0]))
+    ld = win.scene.loads[0] if win.scene.loads else None
+    check(ld is not None and np.allclose(ld.point, [0.15, -0.1, 0.05], atol=1e-9),
+          f"a force snaps to a mesh corner: {ld and ld.point}")
+    win.select(b.id)
+    shot("mesh")
+    win.toggle_run()
+    for _ in range(20):
+        win._advance()
+    win.toggle_run()
+    check(abs(win.sim.body_pose(b.id)[0][2] - 0.05) < 2e-3, "it sits on the ground")
+    win.reset_sim()
+
+
+def pv_color(hex_color):
+    import pyvista as pv
+    return pv.Color(hex_color)
+
+
 def main() -> int:
     def run():
         try:
@@ -464,6 +947,17 @@ def main() -> int:
             variables()
             rules()
             paths()
+            view_controls()
+            welds()
+            snaps()
+            sliders()
+            balls()
+            limits()
+            couplings()
+            joint_springs()
+            materials()
+            groups()
+            meshes()
         except Exception:  # noqa: BLE001
             failures.append(traceback.format_exc())
             print(failures[-1])

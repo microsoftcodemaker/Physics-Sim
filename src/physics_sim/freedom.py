@@ -25,7 +25,7 @@ import numpy as np
 from physics_sim.expressions import is_formula
 from physics_sim.scene import Body, Scene
 
-HARD_MOTOR_MODES = ("speed", "angle")
+HARD_MOTOR_MODES = ("speed", "angle", "position")
 
 
 @dataclass
@@ -91,7 +91,14 @@ def _stack(blocks) -> np.ndarray:
 
 def analyse(scene: Scene) -> Freedom:
     """Build the scene's model and analyse it (for the editor)."""
-    from physics_sim.simulation import SceneError, build_mjcf
+    from physics_sim.simulation import (
+        SceneError,
+        attach_slider,
+        build_mjcf,
+        coupled_joints,
+        eq_names,
+        has_carriage,
+    )
 
     xml, constraints = build_mjcf(scene)
     try:
@@ -100,12 +107,12 @@ def analyse(scene: Scene) -> Freedom:
         raise SceneError(f"MuJoCo rejected the scene: {exc}") from exc
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
+    coupled = coupled_joints(scene)
     for c in constraints:
         a = c.attachment
-        if a.kind == "pin":
-            c.eq_ids = [model.equality(f"e_{a.id}_{s}").id for s in (-1, 1)]
-        elif a.kind in ("weld", "rod"):
-            c.eq_ids = [model.equality(f"e_{a.id}").id]
+        c.eq_ids = [model.equality(n).id for n in eq_names(a, coupled)]
+        if has_carriage(a, coupled):
+            attach_slider(model, c)
         if a.kind in ("spring", "rope", "rod"):
             c.tendon_id = model.tendon(f"t_{a.id}").id
     return analyse_model(scene, model, data, constraints)
@@ -151,7 +158,8 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
                 drives.append((b.id, f"{b.name}'s path", jac[rows].copy()))
     for c in constraints:
         a = c.attachment
-        if a.kind in ("pin", "weld") or (a.kind == "rod" and not is_formula(a.length)):
+        if a.kind in ("pin", "weld", "slider", "ball") or (a.kind == "rod"
+                                                   and not is_formula(a.length)):
             rows = [r for eq in c.eq_ids for r in eq_rows.get(eq, [])]
             holds[a.name] = jac[rows] if rows else np.zeros((0, nv))
         if a.kind == "pin":
@@ -164,6 +172,14 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
             if d2 is not None:
                 r2 = data.xmat[body_index[c.body2]].reshape(3, 3)
                 row[d2.start + 3 : d2.stop] -= r2.T @ axis
+            pin_rows[a.id] = row
+            if a.motor in HARD_MOTOR_MODES:
+                label = a.name if a.name.lower().endswith("motor") else f"{a.name} motor"
+                drives.append((a.id, label, row[None]))
+        elif a.kind == "slider":
+            # the slide is the carriage joint's own coordinate: a drive sets it outright
+            row = np.zeros(nv)
+            row[c.slide_dof] = 1.0
             pin_rows[a.id] = row
             if a.motor in HARD_MOTOR_MODES:
                 label = a.name if a.name.lower().endswith("motor") else f"{a.name} motor"
@@ -212,14 +228,47 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
             )
         else:
             name = names[aid]
-            what = "length change" if label == f"{name} length" else "turn"
+            kind = scene.item(aid).kind
+            what = ("length change" if label == f"{name} length" else
+                    "slide" if kind == "slider" else "turn")
             out.conflicts[aid] = (
                 f"{label} cannot drive: that {what} is already {why}. "
                 + ("Switch the other motor to torque mode, or use torque mode here."
                    if why.startswith("driven") else
-                   "Use torque mode, or remove what holds it." if what == "turn"
+                   "Use torque mode, or remove what holds it." if what == "turn" else
+                   "Use force mode, or remove what holds it." if what == "slide"
                    else f"Give {name} a fixed length, or remove what holds it.")
             )
+    # couplings: one row each, checked after the motors, so a coupling between two joints
+    # that are both driven already is the one refused
+    for cp in scene.couplings:
+        rows = eq_rows.get(model.equality(f"g_{cp.id}").id, [])
+        if not rows:
+            continue
+        row = jac[rows].copy()
+        ja, jb = scene.item(cp.joint_a), scene.item(cp.joint_b)
+        why = check(row, held)
+        if why is None:
+            # it must not lock the mechanism: each joint must still be able to move under
+            # the attachments and the coupling (motors aside)
+            plain = _stack([*(v for k, v in held.items() if not isinstance(k, tuple)), row])
+            stuck = [j.name for j in (ja, jb) if j.id in pin_rows
+                     and not free_for(pin_rows[j.id][None], plain)]
+            if stuck:
+                why = "locked: " + " and ".join(stuck) + " could no longer move"
+        if why is None:
+            held[cp.name] = row
+            holds[cp.name] = row
+        elif why.startswith("locked"):
+            out.conflicts[cp.id] = (
+                f"{cp.name} would lock the mechanism: {why[len('locked: '):]}. Check the "
+                "ratio and which joints it links, or remove it.")
+        else:
+            out.conflicts[cp.id] = (
+                f"{cp.name} cannot couple {ja.name} and {jb.name}: that motion is already "
+                f"{why}. " + ("Switch one of the motors to torque or force mode, or remove "
+                              "the coupling." if why.startswith("driven") else
+                              "Remove the coupling, or what holds those joints."))
     for aid, row in pin_rows.items():
         if aid in out.conflicts:
             out.drivable[aid] = out.conflicts[aid]
@@ -227,7 +276,8 @@ def analyse_model(scene: Scene, model, data, constraints) -> Freedom:
         label = next((lbl for a2, lbl, _ in drives if a2 == aid), None)
         others = {k: v for k, v in held.items() if k != ("drive", label)}
         why = check(row[None], others, names[aid])
-        out.drivable[aid] = None if why is None else f"This turn is already {why}."
+        what = "slide" if scene.item(aid).kind == "slider" else "turn"
+        out.drivable[aid] = None if why is None else f"This {what} is already {why}."
 
     # each body's freedom under the attachments, then with the drives
     static = _stack(list(holds.values()))

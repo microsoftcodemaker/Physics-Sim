@@ -70,6 +70,15 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Rotate 15° | **Shift+R** turns the selected body 15° about z; exact angles in the Properties panel |
 | Rest on the ground | **G** |
 | See where a tool can go | Pick any attachment or load tool: everything it can be put on flashes, the body under the mouse lights up and a dot marks the exact point. Loads only go on bodies that aren't fixed; after the first click of an attachment, that body (or the ground) stops flashing. **Esc** cancels. |
+| Place at exact points | While an attachment or load tool is active, small dots mark each body's named points: a box's face centres, edge middles, corners and centre; a cylinder's end centres, axis centre, 8 points round each rim and 8 round the middle; a sphere's centre and 6 poles. Within 10 px of one the cursor snaps to it and a label names it; the point is stored exactly (a box's top face centre is exactly (0, 0, h/2)). Hold **Alt** to place anywhere on the surface. In Properties each anchor shows its point's name (or "custom") and can be moved to another; **Snap together** moves body B, keeping its rotation, so its point meets body A's (not for fixed or driven bodies). |
+| Slider | **Slider** tool: click the point on the rail body (or the ground), then the body that slides. It slides along the axis pointing at you (change **Slide axis** in Properties) and can't turn relative to the rail. Optional linear motor: **speed** (m/s), **force** (N) or **position** (a servo, m from the start), with formula fields, a force limit, stall detection and on/off by rules, like pin motors. Readings: `Slider1.position`, `.speed`, `.force` (motor), `.Fx`…`.M`. |
+| Gears, belts, rack and pinion | **Coupling** tool: click a pin or slider (the flashing dots), then the joint it drives. Joint B then moves **ratio** × joint A, both from the start: pin angles in radians, slider travel in metres. Gears mesh the opposite way (ratio −teeth A ÷ teeth B, default −1), a belt the same way (positive), a rack and pinion in m per radian (the pinion's radius, default 0.05). Exact: no backlash or slip. Readings `Gear1.load_a` and `.load_b`: what it applies to each joint (N·m on a pin, N on a slider). A rule can **Break** it (stripped teeth, a snapped belt). The conflict check treats it as one more constraint: a coupling between two joints that are both driven, or one that would lock a mechanism, is refused. |
+| Import a mesh | **File → Import mesh (STL, OBJ)…** (Ctrl+I): pick the file, then its **units** (m, cm, mm, in, ft; guessed from its size), a **scale** and a **density**. It becomes a body centred on its centroid, resting on the ground, with the mass of that density and its inertia worked out exactly from the closed surface (the convex hull's if the surface isn't closed). It collides with its convex hull; tick **Split into convex pieces** (needs `pip install coacd`) so a cup or channel can hold things. Air drag uses its own silhouette. Snap points: its centre, and the corners and face centres of its hull (at most 240). Meshes can't be scaled after import or grouped. |
+| Compound bodies | **Edit → Group bodies…** (Ctrl+G): tick bodies to join into one rigid body. Its mass and inertia are its parts' added up exactly, about their combined centre of mass (the group's position); it is one MuJoCo body with a shape per part, so attachments, loads, air drag, paths, snap points and the conflict check all treat it as one body. Each part keeps its own friction, bounce and colour. Attachments and loads on a part move onto the group at the same point; attachments between two parts go. **Ungroup** (in Properties, or Ctrl+Shift+G) splits it where it is now, putting each attachment and load on the part nearest it. Air drag uses the box round all its parts. A group can't be scaled: ungroup to resize a part. |
+| Contact materials | Per body: **Bounce e** (restitution, 0–0.99: it leaves a contact at e × the speed it hit at, so it bounces to e² of its drop; 0 is the usual dead contact; two bouncy bodies use the average) and **Rolling friction** (m: resists rolling with that × the contact force). In scene settings, **+ Friction for a pair** sets μ between two particular bodies, or a body and the ground, instead of the larger of their own two. |
+| Joint springs and damping | On a pin: **Torsion spring** (N·m/rad), **Rest angle** (°, ƒ) and **Joint damping** (N·m·s/rad); on a slider: **Spring** (N/m), **Rest position** (m, ƒ) and damping (N·s/m). It pushes the joint back to its rest from the start: −k (angle − rest) − c × speed. A formula rest moves it while running. Reading `Pin1.spring`. Springs only push, so the conflict check leaves them out. |
+| End stops | On a pin, tick **Min angle** / **Max angle** (° from the start); on a slider, **Min travel** / **Max travel** (m). A stop pushes only at the end, like a rope going taut, and the conflict check ignores stops as it ignores ropes. Selected, a pin shows its allowed range as an arc and a slider shows bars across the rail. Readings `Pin1.limit` (N·m, or N for a slider; + away from the low stop) and `Pin1.at_limit` (1 against a stop), usable in rules such as `Pin1.at_limit > 0.5`. |
+| Ball joint | **Ball** tool: click the joint's centre on one body (or the ground), then the other body. The bodies stay together at that point and turn every way about it, like a hip or a trailer hitch. No motor. Drawn as a ball in a socket; readings `Ball1.Fx`…`.F`. |
 | Pin / weld | Pick the tool, click the joint point on one body, then click the other body (or the ground). The hinge axis points at you, rounded to the nearest world axis. |
 | Spring / rope / rod | Pick the tool, click one end, then the other end |
 | Force / torque / impulse | Pick the tool, click a point on a body |
@@ -85,6 +94,7 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Air drag | On by default: each body gets ½ ρ Cd A v², worked out every step from the direction it is moving. A is the body's silhouette seen along that direction, so only the faces meeting the flow count, each by how squarely it meets it; Cd blends those faces' coefficients by the area each contributes. Untick **Calculate from shape** on a body to type your own Cd. Air density is in the scene settings (0 for a vacuum). |
 | Read results | Select an item while running to see its forces; tick quantities in Plots (units in brackets; the y axis shows the unit when every curve shares one); **Ctrl+E** exports CSV with units in the column headers |
 | Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
+| Move the view | **Left-drag** on empty space orbits; **right-drag** (or middle-drag) pans, with the scene following the cursor; the **wheel** zooms. A right click without dragging does nothing. |
 | Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. |
 | Look from underneath | Orbit below the ground: it turns see-through (the grid fades) and clicks reach the bodies above |
 
@@ -102,7 +112,14 @@ point and its last value after its last point (or starts again, with **Repeat**)
 **Cart push** example drives a cart with a force logged in `examples\data\push_profile.csv`;
 a CSV exported from a run can be imported as a table too.
 Arrows: blue loads, purple torques, orange joint reactions (force on the body named in the
-readout). With arrow scale 0 they size themselves; the status bar shows the scale.
+readout). A weld between two bodies shows as a seam ringing the smaller body where it meets the
+other; a weld to the ground shows as the engineering fixed-support symbol (a hatched bar) on
+the ground under it. Selecting a weld outlines the bodies it locks together and draws a dashed
+line between their centres. A pin shows as an axle through both bodies with a disc where it
+leaves each and a dot at its anchor; selected, it shows a curved arrow for its positive
+(right-handed) turn and the distance from the anchor to each body's centre of mass. A pin is
+an exact hinge: it has no shape, the bodies it joins don't collide with each other, and only
+where its anchor is on each body matters. With arrow scale 0 they size themselves; the status bar shows the scale.
 
 **Sign conventions.** Pin and weld readouts give the force and moment the joint applies to
 the named body, with the moment taken about the joint point. Spring, rope and rod tension is
@@ -115,6 +132,14 @@ positive when pulling the ends together (a spring in compression reads negative)
 | Attachment | MuJoCo |
 | --- | --- |
 | pin | two `connect` constraints on the hinge axis (so closed loops like a four-bar work) |
+| ball | one `connect` constraint at the anchor |
+| mesh | an inline MuJoCo `<mesh>` asset (`inertia="exact"` for a closed surface) and a mesh geom with the body's mass; MuJoCo collides with its convex hull. Volume, centroid and inertia come from the divergence theorem (a signed tetrahedron per triangle). Convex pieces from CoACD become one geom each, sharing the mass by volume. |
+| group | one body with a geom per part (each with its own mass, pose and surface); MuJoCo works out the combined inertia from them, which the tests check against the parallel-axis sum |
+| contact materials | A bouncy contact is an explicit MuJoCo `<pair>` (the automatic contact between those two is excluded) with the direct `solref` form (−stiffness −damping, per unit mass), lasting about 20 time steps. A linear spring-damper contact that can only push lets go early, so it bounces higher than the textbook exp(−πζ/√(1−ζ²)); the damping ratio for each e is found by solving that contact once and bisecting. Pair friction uses `<pair>` too. Friction cones are elliptic: MuJoCo's default pyramidal cones made rolling friction 7 % weak. |
+| joint spring | MuJoCo's own joint `stiffness`, `springref` and `damping` on the joint's carriage (a sprung pin is built on one); `implicitfast` integrates the damping implicitly, so stiff dampers stay stable. A formula rest sets `qpos_spring` every step. |
+| coupling | a MuJoCo `joint` equality between the two joints' carriages: joint B = ratio × joint A. A pin in a coupling is built on a carriage like a pin with end stops. Carriage welds and couplings use a stiffer `solimp` (0.9999), since MuJoCo softens constraints in proportion to how light the bodies are. |
+| pin with end stops | like a slider: a hidden carriage on a limited `hinge` joint fixed to body A, body B welded to it, so MuJoCo's own one-sided joint limits act. The carriage gets 0.1 % of B's mass and of B's inertia about the axis (much less and the weld and stop give way). |
+| slider | a hidden carriage body on a `slide` joint fixed to body A (or the ground), with body B welded to it. MuJoCo has no slider equality, so this keeps B's free joint (and the conflict check, readouts and drives) as they are; the carriage is 0.1 % of B's mass with its weight cancelled, which makes motion along the slide 0.1 % slow. A lighter carriage would be more exact, but MuJoCo softens a weld to a very light body. |
 | weld | `weld` constraint |
 | spring | spatial tendon with stiffness, damping and rest length |
 | rope | spatial tendon with an upper length limit (pulls only) |
@@ -151,11 +176,12 @@ already decides; taking out each attachment in turn names the ones in the way. A
 pytest                             # physics against hand calculations
 ruff check src tests scripts
 python scripts\check_ui_clipping.py  # opens the app at 3 window sizes; fails on any clipped text
-python scripts\check_interaction.py  # clicks and drags in the real window: tools, handles, CSV import
+python scripts\check_interaction.py  # clicks and drags in the real window: tools, handles, CSV import, panning
 python scripts\make_examples.py      # regenerate examples\*.json
 ```
 
-The tests compare against textbook results: free fall, terminal velocity (damping and air
+`tests\test_examples.py` loads every scene in `examples\` and runs it for a second, so
+scene files stay backwards compatible; `tests\test_snap.py` checks named snap points on each shape (rotated and scaled too) and that Snap together meets within 1e-9 m. The other tests compare against textbook results: free fall, terminal velocity (damping and air
 drag), drag coefficients and silhouette areas, one scene with springs in series and in
 parallel, a rope, a rod, a pin, a weld, several forces, a torque and an impulse at once;
 time tables (momentum = area under the force curve, steps, repeats, x/y/z tables, body
@@ -163,11 +189,45 @@ frame), CSV parsing (headers, ms times, semicolons, decimal commas, spreadsheet 
 formulas (memory helpers, ordering, loops, mistakes), feedback through variables, servos,
 winches and actuators, and the drive check (pins, welds, ropes, rods, a four-bar); rules
 (a rope snapping at its limit, welds and pins letting go into free fall, switching loads and
-motors, a bang-bang loop, impulses, mistakes); driven paths (tracking, the force a shake
+motors, a bang-bang loop, impulses, mistakes); imported meshes (units and density giving the mass, inertia exactly the box formula and
+MuJoCo's, a concave L's volume and centroid, resting at half its height, drag from its
+silhouette, snap points at its corners); compound bodies (mass and inertia against the parallel-axis sum and MuJoCo's own,
+spinning at τ/I, a grouped compound pendulum's period, loads and attachments moved on grouping
+and back on ungrouping, one body to the conflict check); contact materials (bounce heights e²·h for e = 0.3–0.95 from 0.2, 1 and 3 m,
+the same for any mass, rolling friction slowing a ball at μr·g/(1.4 r), friction the larger of
+two unless a pair sets it); joint springs (a slider oscillating at 2π√(m/k), a torsion spring at 2π√(I/k),
+damping decaying by the log decrement, a vertical slider sagging m·g/k and following a formula
+rest); couplings (a gear pair turning at −r, a belt at +r, a rack moving r per radian,
+the torque passed to the driven gear against I₂·α₂, a coupling between two driven joints or
+one that locks a mechanism refused, stripping by a rule); end stops (an arm held at its max angle by m·g·(L/2)·cosθ, stops
+that act only at the end, a slider held on an incline by m·g·sinθ, a motor pushing into a stop,
+rules watching `at_limit`); ball joints (a pendulum through the bottom at √(2gL)
+with 3mg in the joint, a conical pendulum holding its cone, spinning freely about its centre,
+conflicts, rules); sliders (g·sinθ down an incline, holding a body
+up and square, force, speed and position motors, stalling, two bodies pushed apart with
+momentum kept, conflicts, rules); driven paths (tracking, the force a shake
 table needs against m·A·ω² and its weight, friction carrying a box, a jolt-free start,
 turns, position-only drives, conflicts with welds and pins, no fight with the ground); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
+
+### Stated tolerances
+
+`tests\test_contact.py` checks contact against textbook results; the tolerances below are
+what the tests allow, with the error measured when they were written in brackets.
+
+| Case | Hand result | Tolerance (measured) |
+| --- | --- | --- |
+| Block sliding down an incline above tan⁻¹μ | ½ g (sinθ − μ cosθ) t² | ±0.5 % (≤ 0.23 %) |
+| Block holding below tan⁻¹μ | stays | < 3 mm in 1 s (1.2 mm: soft contact settles and creeps) |
+| Sliding block's lean onto its front edge | none | < 2° (≤ 1.5°) |
+| Sphere / cylinder rolling down an incline | 5/7 and 2/3 g sinθ | ±0.2 % (≤ 0.05 %) |
+| Tall block, w/h = 0.2, high friction | tips past 11.31° | stands at 10.5°, falls at 12° |
+| Flat block, w/h = 4, μ = 0.3 | slides past 16.7°, never tips | still at 15°, slides at 20°, tilt < 0.5° |
+| Stack of six 0.2 m boxes | stands | no sideways drift; settles < 6 mm (3.2 mm) |
+| Bounce with restitution e | e² × drop height | e within ±0.04, ±0.02 from e = 0.5 (≤ 0.03) |
+| Ball with rolling friction μr | stops in v² / (2 μr g / 1.4 r) | ±2.5 % (1.5 %: soft at low speed) |
+| Slider, pin with stops or in a coupling | exact joint | 0.1 % extra inertia (the hidden carriage) |
 
 ## Not yet
 
@@ -181,5 +241,8 @@ weld reactions (force and moment), motor speed, and that every example's joints 
   going taut, links lining up) makes a motor stall at its torque limit instead.
 - Bodies joined by an attachment that breaks still don't collide with each other (MuJoCo
   fixes which pairs may touch when the scene is built).
-- Slider (prismatic) joints and gears.
+- Imported meshes collide with their convex hull unless split with CoACD (not installed
+  by default: `pip install coacd`); they can't be resized after import or grouped.
+- Measured restitution is within ±0.04 of e (±0.02 from e = 0.5 up) for drops of 0.2–3 m:
+  the contact takes a few time steps, and gravity acts during it.
 - Paths are formulas; a path from a table of points (like load tables) is not there yet.

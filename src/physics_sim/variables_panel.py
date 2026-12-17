@@ -33,6 +33,7 @@ def readings_menu(scene: Scene, pick, parent=None) -> QMenu:
     groups = (("Bodies", [(b.name, "body") for b in scene.bodies]),
               ("Attachments", [(a.name, a.kind) for a in scene.attachments]),
               ("Loads", [(ld.name, "load") for ld in scene.loads]),
+              ("Couplings", [(cp.name, "coupling") for cp in scene.couplings]),
               ("Rules", [(r.name, "rule") for r in scene.rules]))
     for title, items in groups:
         if not items:

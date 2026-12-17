@@ -2,7 +2,11 @@
 
 How each attachment maps onto MuJoCo:
 
-  pin    two ``connect`` equality constraints on the hinge axis (a loop-safe hinge)
+  pin    two ``connect`` equality constraints on the hinge axis (a loop-safe hinge); with
+         end stops, a hidden carriage on a limited ``hinge`` joint instead, like a slider
+  ball   one ``connect`` equality at the anchor: the bodies keep every turn
+  slider a hidden, nearly massless carriage on a ``slide`` joint fixed to body A (or the
+         ground), with body B welded to it: B keeps one freedom, along the axis
   weld   a ``weld`` equality constraint
   spring a spatial tendon with stiffness, damping and rest length
   rope   a spatial tendon with an upper length limit (pulls only, goes slack)
@@ -23,7 +27,9 @@ lengths that use them.
 from __future__ import annotations
 
 import csv
+import functools
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
@@ -43,6 +49,7 @@ from physics_sim.scene import (
     ACTION_LABELS,
     Attachment,
     Body,
+    Coupling,
     Load,
     Scene,
     matrix_to_euler_xyz,
@@ -51,9 +58,16 @@ from physics_sim.scene import (
 
 GROUND_DEPTH = 0.2  # m, thickness of the ground slab below z = 0
 PIN_HALF_SPAN = 0.05  # m between the hinge's anchor and each of its two connect points
+# A carriage (slider; pin with stops or in a coupling), as a fraction of body B's mass and
+# of its inertia about the joint. It adds that much inertia (its weight is cancelled), so
+# motion is 0.1 % slow; lighter would be more exact, but MuJoCo softens a constraint to a
+# very light body, so the joint would give more.
+CARRIAGE_MASS = 1e-3
+CARRIAGE_IMP = '"0.9999 0.9999 0.001 0.5 2"'  # solimp of carriage welds and couplings
 
 DRIVEN_FIELDS = {  # attachment fields that may hold a formula, by kind
-    "pin": ("motor_speed", "motor_torque", "motor_angle"),
+    "pin": ("motor_speed", "motor_torque", "motor_angle", "joint_rest"),
+    "slider": ("motor_speed", "motor_torque", "motor_position", "joint_rest"),
     "spring": ("rest_length",),
     "rope": ("length",),
     "rod": ("length",),
@@ -165,6 +179,8 @@ class ScenePreview:
             ev.add_item(a.name, a.kind, lambda q: 0.0)
         for r in scene.rules:
             ev.add_item(r.name, "rule", lambda q: -1.0 if q == "last" else 0.0)
+        for cp in scene.couplings:
+            ev.add_item(cp.name, "coupling", lambda q: 0.0)
         for v in scene.variables:
             ev.add_variable(v.name, v.value, formula=v.kind == "formula")
         formulas = {v.name: v.formula for v in scene.variables if v.kind == "formula"}
@@ -201,6 +217,11 @@ class _Constraint:
     tendon_id: int = -1
     length: float = 0.0  # rest length (spring) or length (rope, rod) at the start
     start_distance: float = 0.0  # spring, rope, rod: distance between the ends at the start
+    anchor2: np.ndarray | None = None  # slider: rail point in body2's frame (world: ground)
+    slide_qadr: int = -1  # slider: the carriage joint's position and velocity indices
+    slide_dof: int = -1
+    carriage: int = -1  # slider: MuJoCo body id of the carriage
+    joint_id: int = -1  # the carriage's MuJoCo joint (slider, limited pin)
 
 
 def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
@@ -212,6 +233,11 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
     equalities: list[str] = []
     excludes: list[str] = []
     constraints: list[_Constraint] = []
+    # Stiff joints: MuJoCo's default constraints are soft enough to sag visibly.
+    # The time constant cannot go below two time steps.
+    stiff = f'"{max(4 * s.timestep, 0.002):.9g} 1"'
+    imp = '"0.99 0.999 0.001 0.5 2"'
+    coupled = coupled_joints(scene)
 
     def site(owner: str | None, name: str, local: np.ndarray) -> None:
         xml = f'<site name="{name}" pos="{_f(local)}" size="0.01"/>'
@@ -225,7 +251,7 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
         if not moving:
             continue  # ground-to-ground or fixed-to-fixed: nothing to simulate
 
-        if a.kind in ("pin", "weld"):
+        if a.kind in ("pin", "weld", "slider", "ball"):
             anchor_world = scene.world_point(a.body_a, a.point_a)
             # body1 is a moving body, so the reported force is the force on it
             first, second = (body_b, body_a) if body_b is not None and not body_b.fixed else (
@@ -236,10 +262,51 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
             axis1 = first.matrix().T @ _unit(a.axis)
             c = _Constraint(a, first.id, second.id if second else None, anchor1, axis1)
             b1 = f'body1="b_{first.id}"' + (f' body2="b_{second.id}"' if second else "")
-            if a.kind == "pin":
+            if has_carriage(a, coupled):
+                # a carriage on a real joint fixed to body2 (or the world), body1 welded to
+                # it as it stands: body1 keeps that one freedom relative to body2, and
+                # MuJoCo's joint limits give exact one-sided end stops
+                anchor2 = second.to_local(anchor_world) if second else anchor_world
+                axis2 = (second.matrix().T @ _unit(a.axis)) if second else _unit(a.axis)
+                c.anchor2 = np.asarray(anchor2, float)
+                # 0.1 % of body1's mass, and of its inertia about the axis: a much lighter
+                # carriage lets MuJoCo's weld and stop give way
+                mass = max(CARRIAGE_MASS * first.mass, 1e-6)
+                inertia = max(CARRIAGE_MASS * first.inertia_about(anchor_world, a.axis),
+                              mass * 1e-4)
+                jtype = "slide" if a.kind == "slider" else "hinge"
+                stops = ""
+                if a.limited():
+                    scale = 1.0 if a.kind == "slider" else math.pi / 180
+                    lo = a.limit_lo * scale if a.limit_lo is not None else -1e6
+                    hi = a.limit_hi * scale if a.limit_hi is not None else 1e6
+                    stops = (f' limited="true" range="{lo:.12g} {max(hi, lo):.12g}"'
+                             f' solreflimit={stiff} solimplimit={imp}')
+                spring = ""
+                if a.sprung():
+                    # MuJoCo's own joint spring and damper (the damping is integrated
+                    # implicitly, so it stays stable); a formula rest is set every step
+                    scale = 1.0 if a.kind == "slider" else math.pi / 180
+                    rest = fixed_value(a.joint_rest) or 0.0  # a formula: set at the start
+                    spring = (f' stiffness="{a.joint_stiffness:.12g}" damping='
+                              f'"{a.joint_damping:.12g}" springref="{rest * scale:.12g}"')
+                carriage = (
+                    f'<body name="c_{a.id}" pos="{_f(anchor2)}" gravcomp="1">'
+                    f'<joint name="j_{a.id}" type="{jtype}" axis="{_f(axis2)}"{stops}{spring}/>'
+                    f'<inertial pos="0 0 0" mass="{mass:.9g}" '
+                    f'diaginertia="{inertia:.9g} {inertia:.9g} {inertia:.9g}"/></body>'
+                )
+                (sites[second.id] if second else world_sites).append(carriage)
+                # stiffer than other joints: the carriage is so light that MuJoCo's usual
+                # softness (scaled by inverse mass) would let it drift from body1
+                equalities.append(f'<weld name="e_{a.id}" body1="b_{first.id}" '
+                                  f'body2="c_{a.id}" solimp={CARRIAGE_IMP}/>')
+            elif a.kind == "pin":
                 for sign in (-1, 1):
                     p = anchor1 + sign * PIN_HALF_SPAN * axis1
                     equalities.append(f'<connect name="e_{a.id}_{sign}" {b1} anchor="{_f(p)}"/>')
+            elif a.kind == "ball":
+                equalities.append(f'<connect name="e_{a.id}" {b1} anchor="{_f(anchor1)}"/>')
             else:
                 # the weld's anchor is given in body2's frame
                 anchor2 = second.to_local(anchor_world) if second else anchor_world
@@ -308,30 +375,194 @@ def build_mjcf(scene: Scene) -> tuple[str, list[_Constraint]]:
             f'pos="0 0 {-GROUND_DEPTH / 2:.9g}" '
             f'friction="{s.ground_friction:.9g} 0.005 0.0001" rgba="0.8 0.8 0.8 1"/>'
         )
-    # Stiff joints: MuJoCo's default constraints are soft enough to sag visibly.
-    # The time constant cannot go below two time steps.
-    stiff = f'"{max(4 * s.timestep, 0.002):.9g} 1"'
-    imp = '"0.99 0.999 0.001 0.5 2"'
+    built = {c.attachment.id for c in constraints}
+    for cp in scene.couplings:
+        ja, jb = scene.item(cp.joint_a), scene.item(cp.joint_b)
+        for j in (ja, jb):
+            if j is None or getattr(j, "kind", None) not in ("pin", "slider"):
+                raise SceneError(f"{cp.name}: couples pins and sliders; pick two of them.")
+            if j.id not in built:
+                raise SceneError(f"{cp.name}: {j.name} joins two fixed bodies, so it can't "
+                                 "move, and the coupling would lock the other joint.")
+        if ja.id == jb.id:
+            raise SceneError(f"{cp.name}: pick two different joints.")
+        # joint B = ratio × joint A, both from the start (joint1 = poly(joint2) in MuJoCo)
+        equalities.append(f'<joint name="g_{cp.id}" joint1="j_{jb.id}" joint2="j_{ja.id}" '
+                          f'polycoef="0 {float(cp.ratio):.12g} 0 0 0" solimp={CARRIAGE_IMP}/>')
+    pairs = _contact_pairs(scene, excludes)
+    assets = [x for b in scene.bodies for x in _mesh_assets(b)]
     xml = f"""<mujoco model="scene">
   <compiler angle="radian" autolimits="true"/>
-  <option timestep="{s.timestep:.9g}" gravity="{_f(s.gravity)}" integrator="implicitfast"/>
+  <option timestep="{s.timestep:.9g}" gravity="{_f(s.gravity)}" integrator="implicitfast"
+          cone="elliptic"/>
   <default>
     <equality solref={stiff} solimp={imp}/>
     <tendon solreflimit={stiff} solimplimit={imp}/>
   </default>
+  <asset>{"".join(assets)}</asset>
   <worldbody>
     {ground}
     {"".join(world_sites)}
     {"".join(bodies_xml)}
   </worldbody>
-  <contact>{"".join(excludes)}</contact>
+  <contact>{"".join(pairs)}{"".join(excludes)}</contact>
   <tendon>{"".join(tendons)}</tendon>
   <equality>{"".join(equalities)}</equality>
 </mujoco>"""
     return xml, constraints
 
 
-def _body_xml(b: Body, sites: list[str]) -> str:
+def coupled_joints(scene: Scene) -> set[str]:
+    """Ids of the joints some coupling links."""
+    return {j for cp in scene.couplings for j in (cp.joint_a, cp.joint_b)}
+
+
+def has_carriage(a, coupled: set[str] = frozenset()) -> bool:
+    """Built on a hidden carriage joint: every slider, and pins with end stops, a joint
+    spring or damper, or in a coupling (all of which act on a real joint's coordinate)."""
+    return a.kind == "slider" or (a.kind == "pin" and (a.limited() or a.sprung()
+                                                       or a.id in coupled))
+
+
+def eq_names(a, coupled: set[str] = frozenset()) -> list[str]:
+    """The MuJoCo equalities an attachment became."""
+    if a.kind == "pin" and not has_carriage(a, coupled):
+        return [f"e_{a.id}_{s}" for s in (-1, 1)]
+    if a.kind in ("pin", "slider", "weld", "rod", "ball"):
+        return [f"e_{a.id}"]
+    return []
+
+
+def attach_slider(m, c: _Constraint) -> None:
+    """Look up a carriage joint (slider, limited pin) in a built model."""
+    j = m.joint(f"j_{c.attachment.id}")
+    c.slide_qadr, c.slide_dof = int(j.qposadr[0]), int(j.dofadr[0])
+    c.joint_id = int(j.id)
+    c.carriage = m.body(f"c_{c.attachment.id}").id
+
+
+# ------------------------------------------------------------------ contact materials
+
+CONTACT_STEPS = 20  # a bouncy contact lasts about this many time steps
+BOUNCE_IMP = '"0.9999 0.9999 0.001 0.5 2"'
+
+
+def _unit_restitution(zeta: float) -> float:
+    """Restitution of a unit spring-damper contact that can only push: x'' = -x - 2ζx',
+    from x = 0, x' = 1, until the push x + 2ζx' falls to zero (it lets go early, so the
+    bounce is higher than the textbook exp(-πζ/√(1-ζ²)))."""
+    x, v, dt = 0.0, 1.0, 1.5e-3
+    for _ in range(20000):
+        v += (-x - 2 * zeta * v) * dt
+        x += v * dt
+        if x + 2 * zeta * v <= 0 or x <= 0:
+            return -v
+    return 0.0
+
+
+@functools.lru_cache(maxsize=256)
+def bounce_damping(e: float) -> float:
+    """The damping ratio whose contact bounces back with restitution e."""
+    lo, hi = 0.0, 3.0
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if _unit_restitution(mid) > e else (lo, mid)
+    return 0.5 * (lo + hi)
+
+
+def contact_solref(e: float, timestep: float) -> str:
+    """MuJoCo's direct form (-stiffness -damping, per unit mass) for a contact with
+    restitution e, lasting about CONTACT_STEPS steps."""
+    e = min(max(e, 0.01), 0.99)
+    w0 = math.pi / (CONTACT_STEPS * timestep)
+    return f'"{-w0 * w0:.9g} {-2 * bounce_damping(round(e, 4)) * w0:.9g}"'
+
+
+def _contact_pairs(scene: Scene, excludes: list[str]) -> list[str]:
+    """Explicit contacts where a pair needs its own material: a bouncy body (restitution),
+    or a friction set for that pair. The automatic contact between them is excluded."""
+    s = scene.settings
+    taken = {frozenset(re.findall(r'body[12]="([^"]+)"', x)) for x in excludes}
+    override = {}
+    for a, b, mu in s.pair_friction:
+        override[frozenset((f"b_{a}", f"b_{b}" if b else "world"))] = float(mu)
+    # every solid: (its MuJoCo body, geom, the scene body or part it is, the scene body)
+    solids = [(f"b_{b.id}", geom, part, b) for b in scene.bodies for geom, part in _geoms(b)]
+    if s.ground:
+        solids.append(("world", "ground", None, None))
+    out = []
+    for i, (body1, geom1, b1, owner1) in enumerate(solids):
+        for body2, geom2, b2, owner2 in solids[i + 1:]:
+            key = frozenset((body1, body2))
+            if body1 == body2 or key in taken:
+                continue  # one body, joined, or a driven body and its supports: no contact
+            static1 = owner1 is None or owner1.fixed
+            static2 = owner2 is None or owner2.fixed
+            if static1 and static2:
+                continue
+            bounces = [b.restitution for b in (b1, b2) if b is not None and b.restitution > 0]
+            if not bounces and key not in override:
+                continue
+            mus = [b.friction if b is not None else s.ground_friction for b in (b1, b2)]
+            mu = override.get(key, max(mus))
+            rolls = [b.rolling_friction for b in (b1, b2) if b is not None]
+            roll = max([1e-4, *rolls])
+            condim = 6 if max(rolls, default=0.0) > 0 else 3
+            material = ""
+            if bounces:
+                e = sum(bounces) / len(bounces)  # two bouncy bodies: the average
+                material = (f' solref={contact_solref(e, s.timestep)}'
+                            f' solimp={BOUNCE_IMP}')
+            out.append(f'<pair geom1="{geom1}" geom2="{geom2}" condim="{condim}" '
+                       f'friction="{mu:.9g} {mu:.9g} 0.005 {roll:.9g} {roll:.9g}"{material}/>')
+            excludes.append(f'<exclude body1="{body1}" body2="{body2}"/>')
+    return out
+
+
+def _geoms(b: Body) -> list[tuple[str, Body]]:
+    """(geom name, the body or part it is) of each solid a body is made of."""
+    if b.is_group:
+        return [(f"g_{b.id}_{k}", part) for k, part in enumerate(b.parts)]
+    if b.is_mesh and b.mesh_pieces:
+        # convex pieces of a concave mesh, sharing its mass by volume
+        from physics_sim.mesh import solid_properties
+
+        vols = [solid_properties(v, f)[0] for v, f in b.mesh_pieces]
+        out = []
+        for k, ((v, f), vol) in enumerate(zip(b.mesh_pieces, vols, strict=True)):
+            piece = _massless(b)
+            piece.mesh_vertices, piece.mesh_faces = v, f
+            piece.mass = b.mass * vol / sum(vols)
+            out.append((f"g_{b.id}_{k}", piece))
+        return out
+    return [(f"g_{b.id}", b)]
+
+
+def _mesh_assets(b: Body) -> list[str]:
+    """The inline MuJoCo <mesh> each mesh geom of a body uses."""
+    from physics_sim.mesh import is_closed
+
+    out = []
+    for name, part in _geoms(b):
+        if part.shape != "mesh":
+            continue
+        verts = " ".join(f"{x:.9g}" for p in part.mesh_vertices for x in p)
+        faces = " ".join(str(int(i)) for t in part.mesh_faces for i in t)
+        # exact inertia for a closed surface; otherwise that of its convex hull
+        inertia = "exact" if is_closed(np.asarray(part.mesh_faces, int)) else "convex"
+        out.append(f'<mesh name="m{name[1:]}" vertex="{verts}" face="{faces}" '
+                   f'inertia="{inertia}"/>')
+    return out
+
+
+def _geom_xml(name: str, b: Body, pose: str = "") -> str:
+    """One solid: its shape, mass and surface (friction, rolling friction, colour)."""
+    if b.shape == "mesh":
+        rolls = ' condim="6"' if b.rolling_friction > 0 else ""
+        mass = f' mass="{b.mass:.9g}"' if b.mass > 0 else ""
+        return (f'<geom name="{name}" type="mesh" mesh="m{name[1:]}"{mass}{pose} '
+                f'friction="{b.friction:.9g} 0.005 {max(b.rolling_friction, 1e-4):.9g}"'
+                f'{rolls} rgba={quoteattr(_rgba(b.color))}/>')
     if b.shape == "box":
         size = [max(v, 1e-4) / 2 for v in b.size]
     elif b.shape == "cylinder":
@@ -340,17 +571,43 @@ def _body_xml(b: Body, sites: list[str]) -> str:
         size = [max(b.size[0], 1e-4)]
     else:
         raise SceneError(f"{b.name}: unknown shape '{b.shape}'")
+    rolls = ' condim="6"' if b.rolling_friction > 0 else ""
+    mass = f' mass="{b.mass:.9g}"' if b.mass > 0 else ""
+    return (f'<geom name="{name}" type="{b.shape}" size="{_f(size)}"{mass}{pose} '
+            f'friction="{b.friction:.9g} 0.005 {max(b.rolling_friction, 1e-4):.9g}"'
+            f'{rolls} rgba={quoteattr(_rgba(b.color))}/>')
+
+
+def _body_xml(b: Body, sites: list[str]) -> str:
     if b.mass <= 0 and not b.fixed:
         raise SceneError(f"{b.name}: mass must be positive")
+    if b.is_group and any(part.mass <= 0 for part in b.parts) and not b.fixed:
+        raise SceneError(f"{b.name}: every part needs a positive mass")
     quat = matrix_to_quat(b.matrix())
     joint = "" if b.fixed else f'<freejoint name="j_{b.id}"/>'
-    mass = f' mass="{b.mass:.9g}"' if not b.fixed else ""
-    return (
-        f'<body name="b_{b.id}" pos="{_f(b.position)}" quat="{_f(quat)}">{joint}'
-        f'<geom name="g_{b.id}" type="{b.shape}" size="{_f(size)}"{mass} '
-        f'friction="{b.friction:.9g} 0.005 0.0001" rgba={quoteattr(_rgba(b.color))}/>'
-        f'{"".join(sites)}</body>'
-    )
+    if b.is_group:
+        # one MuJoCo body, a geom per part: MuJoCo adds up their masses and inertias
+        geoms = "".join(
+            _geom_xml(name, part, f' pos="{_f(part.position)}" '
+                                  f'quat="{_f(matrix_to_quat(part.matrix()))}"')
+            if not b.fixed else
+            _geom_xml(name, _massless(part), f' pos="{_f(part.position)}" '
+                                             f'quat="{_f(matrix_to_quat(part.matrix()))}"')
+            for name, part in _geoms(b))
+    else:
+        geoms = "".join(_geom_xml(name, _massless(part) if b.fixed else part)
+                        for name, part in _geoms(b))
+    return (f'<body name="b_{b.id}" pos="{_f(b.position)}" quat="{_f(quat)}">{joint}'
+            f'{geoms}{"".join(sites)}</body>')
+
+
+def _massless(b: Body) -> Body:
+    """A fixed body's solid: MuJoCo ignores its mass, so none is written."""
+    out = Body(**{k: getattr(b, k) for k in ("name", "shape", "size", "friction",
+                                             "rolling_friction", "color", "mesh_vertices",
+                                             "mesh_faces")})
+    out.mass = 0.0
+    return out
 
 
 # --------------------------------------------------------------------- simulation
@@ -374,6 +631,9 @@ class Readout:
     stalled: bool = False  # pin motor held at its torque limit
     target: float | None = None  # pin motor's target (rad/s or °) or a length's target
     broken: bool = False  # broken by a rule: it no longer holds anything
+    position: float = 0.0  # slider: travel along the axis since the start (m)
+    limit_force: float = 0.0  # end stop push along the axis (pin: N·m about it, slider: N)
+    at_limit: bool = False
 
 
 @dataclass
@@ -407,14 +667,17 @@ class Simulation:
 
         self._body_index = {b.id: m.body(f"b_{b.id}").id for b in self.scene.bodies}
         self._moving = [b for b in self.scene.bodies if not b.fixed]
+        coupled = coupled_joints(self.scene)
         for c in self._constraints:
             a = c.attachment
-            if a.kind == "pin":
-                c.eq_ids = [m.equality(f"e_{a.id}_{s}").id for s in (-1, 1)]
-            elif a.kind in ("weld", "rod"):
-                c.eq_ids = [m.equality(f"e_{a.id}").id]
+            c.eq_ids = [m.equality(n).id for n in eq_names(a, coupled)]
             if a.kind in ("spring", "rope", "rod"):
                 c.tendon_id = m.tendon(f"t_{a.id}").id
+            if has_carriage(a, coupled):
+                attach_slider(m, c)
+        # couplings: (coupling, equality id); their loads (on joint A, on joint B)
+        self._couplings = [(cp, m.equality(f"g_{cp.id}").id) for cp in self.scene.couplings]
+        self._coupling_loads = {cp.id: (0.0, 0.0) for cp in self.scene.couplings}
 
         self._pending_impulses: set[str] = set()
         self._fired: set[str] = set()
@@ -468,6 +731,8 @@ class Simulation:
             ev.add_item(b.name, "body", lambda q, bid=b.id: self._body_reading(bid, q))
         for a in sc.attachments:
             ev.add_item(a.name, a.kind, lambda q, aid=a.id: self._attachment_reading(aid, q))
+        for cp in sc.couplings:
+            ev.add_item(cp.name, "coupling", lambda q, cid=cp.id: self._coupling_reading(cid, q))
         for ld in sc.loads:
             ev.add_item(ld.name, "load", lambda q, lid=ld.id: self._load_reading(lid, q))
         for r in sc.rules:
@@ -595,13 +860,16 @@ class Simulation:
                     code = ev.compile(act.value, f"{r.name} set {item.name}")
                 elif act.kind in ("on", "off"):
                     ok = isinstance(item, Load) or (isinstance(item, Attachment)
-                                                    and item.kind == "pin" and item.motor != "none")
+                                                    and item.kind in ("pin", "slider")
+                                                    and item.motor != "none")
                     if not ok:
                         raise SceneError(f"{label}: {item.name} is not a load or a motor")
                 elif act.kind == "break":
-                    if not isinstance(item, Attachment):
+                    if isinstance(item, Coupling):
+                        pass
+                    elif not isinstance(item, Attachment):
                         raise SceneError(f"{label}: {item.name} is not an attachment")
-                    if item.id not in simulated:
+                    elif item.id not in simulated:
                         continue  # both ends fixed: nothing to break
                 elif act.kind == "fire":
                     if not (isinstance(item, Load) and item.kind == "impulse"):
@@ -653,8 +921,39 @@ class Simulation:
         self.pause_requested = True
         return "paused"
 
+    def joint_spring(self, attachment_id: str) -> float:
+        """What a joint's own spring and damper push with now: N·m (pin) or N (slider),
+        positive along the axis."""
+        c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
+        if c is None or c.slide_dof < 0 or not c.attachment.sprung():
+            return 0.0
+        m, d = self.model, self.data
+        stretch = d.qpos[c.slide_qadr] - m.qpos_spring[c.slide_qadr]
+        return float(-m.jnt_stiffness[c.joint_id] * stretch
+                     - m.dof_damping[c.slide_dof] * d.qvel[c.slide_dof])
+
+    def _coupling_reading(self, coupling_id: str, q: str) -> float:
+        if q == "broken":
+            return float(coupling_id in self.broken)
+        if self._readouts_at != self.time:
+            self._readouts = self._compute_readouts()
+        load_a, load_b = self._coupling_loads[coupling_id]
+        return load_a if q == "load_a" else load_b
+
+    def coupling_loads(self, coupling_id: str) -> tuple[float, float]:
+        """What a coupling applies to its joints: (on A, on B), N·m for a pin, N for a slider."""
+        if self._readouts_at != self.time:
+            self._readouts = self._compute_readouts()
+        return self._coupling_loads.get(coupling_id, (0.0, 0.0))
+
     def break_attachment(self, attachment_id: str) -> None:
-        """Make an attachment stop holding anything, from now on."""
+        """Make an attachment (or a coupling) stop holding anything, from now on."""
+        eq = next((eq for cp, eq in self._couplings if cp.id == attachment_id), None)
+        if eq is not None:
+            if attachment_id not in self.broken:
+                self.broken.add(attachment_id)
+                self.data.eq_active[eq] = 0
+            return
         c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
         if c is None or attachment_id in self.broken:
             return
@@ -718,6 +1017,11 @@ class Simulation:
         c = next((c for c in self._constraints if c.attachment.id == attachment_id), None)
         if c is None:
             return 0.0  # not simulated (both ends fixed)
+        if c.attachment.kind == "slider" and q in ("position", "speed"):
+            return float(self.data.qpos[c.slide_qadr] if q == "position"
+                         else self.data.qvel[c.slide_dof])
+        if q == "spring":
+            return self.joint_spring(attachment_id)
         if q == "angle":
             return math.degrees(self._pin_angles.get(attachment_id, 0.0))
         if q == "speed":
@@ -733,7 +1037,9 @@ class Simulation:
             return float(r.torque["xyz".index(q[1])])
         return {"F": float(np.linalg.norm(r.force)), "M": float(np.linalg.norm(r.torque)),
                 "torque": self._motor_values.get(attachment_id, (0.0, 0.0))[0],
-                "tension": r.tension, "length": r.length}[q]
+                "force": self._motor_values.get(attachment_id, (0.0, 0.0))[0],
+                "tension": r.tension, "length": r.length, "limit": r.limit_force,
+                "at_limit": float(r.at_limit)}[q]
 
     def _relative_rotation(self, c: _Constraint) -> np.ndarray:
         """Body1's orientation in body2's frame."""
@@ -767,10 +1073,15 @@ class Simulation:
             self.ev.ns[name] = self.ev.eval(code)
 
     def _set_lengths(self) -> None:
-        """Move spring rest lengths, rope and rod lengths that follow formulas."""
+        """Move spring rest lengths, rope and rod lengths, and joint springs' rest angles
+        and positions, that follow formulas."""
         m = self.model
         for c in self._constraints:
             a = c.attachment
+            if a.sprung() and c.slide_qadr >= 0 and (a.id, "joint_rest") in self._driven:
+                scale = 1.0 if a.kind == "slider" else math.pi / 180
+                m.qpos_spring[c.slide_qadr] = self._value(a, "joint_rest") * scale
+                continue
             field_name = "rest_length" if a.kind == "spring" else "length"
             if (a.id, field_name) not in self._driven or a.id in self.broken:
                 continue
@@ -890,7 +1201,13 @@ class Simulation:
             self._drag_values[b.id] = self._air_drag(b, vel[3:], i, dt)
 
         for c in self._constraints:
+            if c.slide_dof >= 0:
+                d.qfrc_applied[c.slide_dof] = 0.0
+        for c in self._constraints:
             a = c.attachment
+            if a.kind == "slider" and a.motor != "none":
+                self._slider_motor(c)
+                continue
             if a.kind != "pin" or a.motor == "none":
                 continue
             _, rot = self.body_pose(c.body1)
@@ -916,8 +1233,37 @@ class Simulation:
                 torque = self._value(a, "motor_torque")
             self._motor_values[a.id] = (torque, rel)
             self._motor_state[a.id] = (stalled, target)
+            # on the bodies, where the speed and angle are measured (on the nearly massless
+            # carriage the feedback would overshoot every step)
             self._add_torque(c.body1, torque * axis)
             self._add_torque(c.body2, -torque * axis)
+
+    def _slider_motor(self, c: _Constraint) -> None:
+        """A linear motor: a force along the slide between the two bodies."""
+        a, d = c.attachment, self.data
+        rel = float(d.qvel[c.slide_dof])
+        stalled, target = False, None
+        if not self._motor_on.get(a.id, True):
+            self._motor_values[a.id] = (0.0, rel)
+            self._motor_state[a.id] = (False, None)
+            return
+        if a.motor in ("speed", "position"):
+            cap = abs(self._value(a, "motor_torque"))
+            if a.motor == "speed":
+                target = self._value(a, "motor_speed")
+                want = a.motor_gain * (target - rel)
+            else:  # a servo: spring towards the target position, damped
+                target = self._value(a, "motor_position")
+                error = target - float(d.qpos[c.slide_qadr])
+                want = a.servo_stiffness * error - a.servo_damping * rel
+            force = max(-cap, min(cap, want))
+            stalled = abs(want) > cap * 1.0001
+        else:
+            force = self._value(a, "motor_torque")
+        self._motor_values[a.id] = (force, rel)
+        self._motor_state[a.id] = (stalled, target)
+        # on the carriage's joint: the reaction falls on body A (or the ground) by itself
+        d.qfrc_applied[c.slide_dof] = force
 
     def _air_drag(self, b: Body, v: np.ndarray, i: int, dt: float) -> tuple[float, float, float]:
         """Apply F = -½ ρ Cd A |v| v at the body's centre; return (|F|, Cd, A)."""
@@ -945,12 +1291,15 @@ class Simulation:
         d, m = self.data, self.model
         eq_rows: dict[int, list[int]] = {}
         limit_rows: dict[int, list[int]] = {}
+        stop_rows: dict[int, list[int]] = {}  # joint id -> active end-stop rows
         for i in range(d.nefc):
             kind = d.efc_type[i]
             if kind == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
                 eq_rows.setdefault(int(d.efc_id[i]), []).append(i)
             elif kind == mujoco.mjtConstraint.mjCNSTR_LIMIT_TENDON:
                 limit_rows.setdefault(int(d.efc_id[i]), []).append(i)
+            elif kind == mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT:
+                stop_rows.setdefault(int(d.efc_id[i]), []).append(i)
 
         jac = None
         out: dict[str, Readout] = {}
@@ -958,10 +1307,17 @@ class Simulation:
             a = c.attachment
             r = Readout(np.zeros(3), np.zeros(3), np.zeros(3), on_body=c.body1,
                         broken=a.id in self.broken)
-            if a.kind in ("pin", "weld"):
+            if a.kind in ("pin", "weld", "slider", "ball"):
                 pos, rot = self.body_pose(c.body1)
                 r.point = pos + rot @ c.anchor1
                 r.axis = rot @ c.axis1
+                if a.kind == "slider":
+                    # the rail point on body2 (or the world) and the carriage on it
+                    rail = (self.body_pose(c.body2)[0] + self.body_pose(c.body2)[1] @ c.anchor2
+                            if c.body2 is not None else c.anchor2.copy())
+                    r.point = d.xpos[c.carriage].copy()
+                    r.ends = (rail, r.point.copy())
+                    r.position = float(d.qpos[c.slide_qadr])
                 rows = [i for eq in c.eq_ids for i in eq_rows.get(eq, [])]
                 if rows:
                     if jac is None:
@@ -975,6 +1331,16 @@ class Simulation:
                 r.motor_torque, r.motor_speed = self._motor_values.get(a.id, (0.0, 0.0))
                 r.stalled, r.target = self._motor_state.get(a.id, (False, None))
                 r.angle = math.degrees(self._pin_angles.get(a.id, 0.0))
+                if a.kind == "slider":
+                    r.angle = 0.0
+                if c.joint_id >= 0 and a.limited():
+                    rows = stop_rows.get(c.joint_id, [])
+                    total = float(sum(d.efc_force[i] for i in rows))
+                    # a stop pushes away from itself: + at the low stop, - at the high one
+                    lo, hi = m.jnt_range[c.joint_id]
+                    low = d.qpos[c.slide_qadr] < 0.5 * (lo + hi)
+                    r.limit_force = total if low else -total
+                    r.at_limit = bool(rows) and total > 1e-9
             else:
                 tid = c.tendon_id
                 r.length = float(d.ten_length[tid])
@@ -993,6 +1359,10 @@ class Simulation:
                 else:
                     r.tension = -float(sum(d.efc_force[i] for i in eq_rows.get(c.eq_ids[0], [])))
             out[a.id] = r
+        for cp, eq in self._couplings:
+            # joint B gets +f along its coordinate, joint A gets -ratio·f (N·m or N)
+            f = float(sum(d.efc_force[i] for i in eq_rows.get(eq, [])))
+            self._coupling_loads[cp.id] = (-float(cp.ratio) * f, f)
         for path in self._paths:
             rows = eq_rows.get(path.eq_id, [])
             path.force, path.torque = np.zeros(3), np.zeros(3)
@@ -1046,15 +1416,28 @@ class Simulation:
                 out += [(f"{b.name} drive |F|", "N"), (f"{b.name} drive |M|", "N·m")]
         for c in self._constraints:
             a = c.attachment
-            if a.kind in ("pin", "weld"):
+            if a.kind in ("pin", "weld", "slider", "ball"):
                 out += [(f"{a.name} {k}", "N") for k in ("Fx", "Fy", "Fz", "|F|")]
                 out.append((f"{a.name} |M|", "N·m"))
                 if a.kind == "pin":
                     out.append((f"{a.name} angle", "°"))
+                if a.limited():
+                    out.append((f"{a.name} stop", "N" if a.kind == "slider" else "N·m"))
+                if a.sprung():
+                    out.append((f"{a.name} spring", "N" if a.kind == "slider" else "N·m"))
+                if a.kind == "slider":
+                    out.append((f"{a.name} position", "m"))
+                    if a.motor != "none":
+                        out += [(f"{a.name} motor force", "N"),
+                                (f"{a.name} motor speed", "m/s")]
                 if a.motor != "none" and a.kind == "pin":
                     out += [(f"{a.name} motor torque", "N·m"), (f"{a.name} motor speed", "rad/s")]
             else:
                 out += [(f"{a.name} tension", "N"), (f"{a.name} length", "m")]
+        for cp, _ in self._couplings:
+            for side, jid in (("A", cp.joint_a), ("B", cp.joint_b)):
+                unit = "N" if self.scene.item(jid).kind == "slider" else "N·m"
+                out.append((f"{cp.name} load on {side}", unit))
         units = {"force": "N", "torque": "N·m", "impulse": "N·s"}
         out += [(f"{ld.name} value", units[ld.kind]) for ld, _ in self._loads]
         out += [(v.name, v.unit) for v in self.scene.variables]
@@ -1078,14 +1461,24 @@ class Simulation:
                 row += [float(np.linalg.norm(force)), float(np.linalg.norm(torque))]
         for c in self._constraints:
             a, r = c.attachment, self._readouts[c.attachment.id]
-            if a.kind in ("pin", "weld"):
+            if a.kind in ("pin", "weld", "slider", "ball"):
                 row += [*r.force, float(np.linalg.norm(r.force)), float(np.linalg.norm(r.torque))]
                 if a.kind == "pin":
                     row.append(r.angle)
+                if a.limited():
+                    row.append(r.limit_force)
+                if a.sprung():
+                    row.append(self.joint_spring(a.id))
+                if a.kind == "slider":
+                    row.append(r.position)
+                    if a.motor != "none":
+                        row += [r.motor_torque, r.motor_speed]
                 if a.motor != "none" and a.kind == "pin":
                     row += [r.motor_torque, r.motor_speed]
             else:
                 row += [r.tension, r.length]
+        for cp, _ in self._couplings:
+            row += list(self._coupling_loads[cp.id])
         row += [self._load_values.get(ld.id, 0.0) for ld, _ in self._loads]
         row += list(self.variables().values())
         return [float(v) for v in row]

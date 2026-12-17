@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -32,17 +34,22 @@ from physics_sim.expressions import FormulaError, fixed_value, is_formula
 from physics_sim.freedom import analyse
 from physics_sim.profiles import INTERPOLATIONS, PRESETS, TableError, check_table
 from physics_sim.scene import (
+    COUPLING_STYLES,
     LOAD_FRAMES,
     LOAD_SOURCES,
-    MOTOR_MODES,
     SHAPES,
     TWO_POINT_KINDS,
     Attachment,
     Body,
+    Coupling,
     Load,
     Scene,
     Settings,
+    motor_modes,
     shape_drag,
+    snap_name,
+    snap_point,
+    snap_points,
 )
 from physics_sim.simulation import SceneError, ScenePreview
 from physics_sim.table_dialog import CURVE_COLORS, TableDialog, preview_curves
@@ -64,7 +71,10 @@ class SceneTree(QTreeWidget):
         self._updating = True
         self.clear()
         self._items = {}
-        groups = [("Bodies", scene.bodies), ("Attachments", scene.attachments), ("Loads", scene.loads)]
+        groups = [("Bodies", scene.bodies), ("Attachments", scene.attachments),
+                  ("Loads", scene.loads)]
+        if scene.couplings:
+            groups.append(("Couplings", scene.couplings))
         for title, items in groups:
             top = QTreeWidgetItem([f"{title} ({len(items)})"])
             top.setFlags(Qt.ItemFlag.ItemIsEnabled)
@@ -75,6 +85,9 @@ class SceneTree(QTreeWidget):
                     label = f"{it.name}  ·  {it.shape}{tag}"
                 elif isinstance(it, Attachment):
                     label = f"{it.name}  ·  {scene.body_name(it.body_a)} – {scene.body_name(it.body_b)}"
+                elif isinstance(it, Coupling):
+                    names = [getattr(scene.item(j), "name", "?") for j in (it.joint_a, it.joint_b)]
+                    label = f"{it.name}  ·  {names[0]} – {names[1]}"
                 else:
                     label = f"{it.name}  ·  on {scene.body_name(it.body)}"
                 child = QTreeWidgetItem([label])
@@ -148,6 +161,7 @@ class PropertyEditor(QWidget):
 
     changed = Signal(str, bool)  # item id ("" for settings), structural change
     fireImpulse = Signal(str)
+    ungroupRequested = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -200,6 +214,9 @@ class PropertyEditor(QWidget):
         elif isinstance(item, Load):
             self.title.setText(f"{item.kind.capitalize()} · {item.name}")
             self._build_load(item)
+        elif isinstance(item, Coupling):
+            self.title.setText(f"Coupling · {item.name}")
+            self._build_coupling(item)
         else:
             self.title.setText("Scene settings")
             self._build_settings(scene.settings)
@@ -468,8 +485,24 @@ class PropertyEditor(QWidget):
 
     def _build_body(self, b: Body):
         self._str(b, "name", "Name")
-        self._choice(b, "shape", "Shape", SHAPES)
-        if b.shape == "box":
+        if b.is_group:
+            self._build_group(b)
+            return
+        if b.is_mesh:
+            from physics_sim.mesh import describe
+
+            info = QLabel(describe(np.asarray(b.mesh_vertices), np.asarray(b.mesh_faces))
+                          + (f", {len(b.mesh_pieces)} convex pieces" if b.mesh_pieces else "")
+                          + f"\nfrom {Path(b.mesh_source).name or 'a file'}")
+            info.setWordWrap(True)
+            info.setMinimumWidth(10)
+            info.setToolTip(b.mesh_source)
+            self.form.addRow("Mesh", info)
+        else:
+            self._choice(b, "shape", "Shape", SHAPES)
+        if b.is_mesh:
+            pass
+        elif b.shape == "box":
             self._vec(b, "size", "Size (m)", True, names=("L", "W", "H"), lo=0.001, decimals=3)
         elif b.shape == "cylinder":
             self._size_index(b, 0, "Radius")
@@ -499,6 +532,14 @@ class PropertyEditor(QWidget):
                 warn.setStyleSheet(ERROR_STYLE)
                 self.form.addRow(warn)
         self._float(b, "friction", "Friction μ", lo=0, hi=10, step=0.05)
+        self._float(b, "restitution", "Bounce e", lo=0, hi=0.99, step=0.05, structural=True)
+        self._float(b, "rolling_friction", "Rolling friction", lo=0, hi=1, decimals=4,
+                    step=0.001, suffix="m", structural=True)
+        if b.restitution > 0 or b.rolling_friction > 0:
+            self._note("Bounce e: the speed it leaves a contact with, as a share of the speed "
+                       "it hit at (it bounces to e² of its drop height); 0 is the usual dead "
+                       "contact. Two bouncy bodies use the average. Rolling friction (m) "
+                       "resists rolling with that × the contact force, like a tyre.")
         self._drag(b)
         self._color(b, "color", "Colour")
         self._note("Rotation is x, then y, then z, about the body's own axes. "
@@ -629,7 +670,7 @@ class PropertyEditor(QWidget):
         def describe():
             parts = []
             for name, u in zip("xyz", np.eye(3), strict=True):
-                cd, area = shape_drag(b.shape, b.size, u)
+                cd, area = b.drag_local(u)
                 cd = cd if b.auto_drag else b.drag_coefficient
                 parts.append(f"{name}: Cd {cd:.2f}, A {area:.4g} m²")
             if b.shape == "sphere":
@@ -666,18 +707,33 @@ class PropertyEditor(QWidget):
         self._str(a, "name", "Name")
         self._body_ref(a, "body_a", "Body A")
         self._vec(a, "point_a", "Point on A (m)", decimals=3)
+        self._snap_choice(a, "point_a", a.body_a, "Snap on A")
         self._body_ref(a, "body_b", "Body B")
-        if a.kind in TWO_POINT_KINDS:
+        if a.kind in TWO_POINT_KINDS or self.scene.body(a.body_b) is not None:
             self._vec(a, "point_b", "Point on B (m)", decimals=3)
+            self._snap_choice(a, "point_b", a.body_b, "Snap on B")
+        if a.kind in TWO_POINT_KINDS:
             self._note("Points are in each body's own frame (world frame for the ground).")
         else:
             self._note(f"The {a.kind} acts at the point on A (in A's frame, or the world "
-                       "frame if A is the ground).")
+                       "frame if A is the ground). The point on B is where B should meet "
+                       "it: Snap together moves B there.")
+        if a.kind == "ball":
+            self._note("A ball joint holds the two points together and lets the bodies turn "
+                       "every way about it. It has no shape of its own and the two bodies "
+                       "don't collide with each other.")
+        if a.kind == "pin":
+            self._note("A pin is an exact hinge at its anchor point. It has no shape of its "
+                       "own, the two bodies it joins don't collide with each other, and only "
+                       "where the anchor is on each body matters.")
+        self._snap_together(a)
         free = self._freedom()
         conflict = free.conflicts.get(a.id) if free else None
         if a.kind == "pin":
             self._vec(a, "axis", "Hinge axis", decimals=3, step=0.1)
             self._note("Axis in world axes at the start of the run.")
+            self._limits(a, "°", 5.0, 2)
+            self._joint_spring(a, "N·m/rad", "°", "N·m·s/rad", "Torsion spring", "angle")
             self._motor_choice(a, free)
             if a.motor != "none":
                 self._bool(a, "motor_on", "Motor on at start", structural=False)
@@ -698,6 +754,32 @@ class PropertyEditor(QWidget):
                            "positive turning right-handed about the axis.")
             elif a.motor == "torque":
                 self._number(a, "motor_torque", "Torque", suffix="N·m")
+        elif a.kind == "slider":
+            self._vec(a, "axis", "Slide axis", decimals=3, step=0.1)
+            self._note("B moves along this axis through the point on A, and nothing else: it "
+                       "doesn't turn relative to A. Axis in world axes at the start of the "
+                       "run. The two bodies don't collide with each other.")
+            self._limits(a, "m", 0.01, 4)
+            self._joint_spring(a, "N/m", "m", "N·s/m", "Spring", "position")
+            self._motor_choice(a, free)
+            if a.motor != "none":
+                self._bool(a, "motor_on", "Motor on at start", structural=False)
+            if a.motor == "speed":
+                self._number(a, "motor_speed", "Target speed", step=0.1, suffix="m/s")
+                self._number(a, "motor_torque", "Max force", lo=0, suffix="N")
+                self._float(a, "motor_gain", "Gain", lo=0, step=5, suffix="N·s/m")
+                self._note("Motor force = gain × (target − speed), capped at max force.")
+            elif a.motor == "position":
+                self._number(a, "motor_position", "Target position", lo=-1e5, hi=1e5,
+                             decimals=4, step=0.01, suffix="m")
+                self._number(a, "motor_torque", "Max force", lo=0, suffix="N")
+                self._float(a, "servo_stiffness", "Stiffness", lo=0, step=100, suffix="N/m")
+                self._float(a, "servo_damping", "Damping", lo=0, step=5, suffix="N·s/m")
+                self._note("A servo: force = stiffness × (target − position) − damping × "
+                           "speed, capped at max force. The position counts from where the run "
+                           "starts, positive along the axis.")
+            elif a.motor == "force":
+                self._number(a, "motor_torque", "Force", suffix="N")
         elif a.kind == "spring":
             self._float(a, "stiffness", "Stiffness", lo=0, step=10, suffix="N/m")
             self._float(a, "damping", "Damping", lo=0, step=1, suffix="N·s/m")
@@ -721,20 +803,173 @@ class PropertyEditor(QWidget):
             warn.setStyleSheet(ERROR_STYLE)
             self.form.addRow(warn)
 
-    def _motor_choice(self, a: Attachment, free) -> None:
-        """Motor modes; speed and angle are greyed out when something else holds the turn."""
+    def _build_coupling(self, cp: Coupling) -> None:
+        self._str(cp, "name", "Name")
+        joints = [a for a in self.scene.attachments if a.kind in ("pin", "slider")]
+        for attr, label in (("joint_a", "Joint A"), ("joint_b", "Joint B")):
+            w = QComboBox()
+            for j in joints:
+                w.addItem(f"{j.name}  ({j.kind})", j.id)
+            w.setCurrentIndex(max(0, w.findData(getattr(cp, attr))))
+
+            def commit(_=None, w=w, attr=attr):
+                setattr(cp, attr, w.currentData())
+                self._emit(True)
+                QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+            w.currentIndexChanged.connect(commit)
+            self.form.addRow(label, w)
+        ja, jb = self.scene.item(cp.joint_a), self.scene.item(cp.joint_b)
+        self._choice(cp, "style", "Kind", COUPLING_STYLES)
+        unit_a = "m" if getattr(ja, "kind", "") == "slider" else "rad"
+        unit_b = "m" if getattr(jb, "kind", "") == "slider" else "rad"
+        suffix = "" if unit_a == unit_b == "rad" else f"{unit_b}/{unit_a}"
+        self._float(cp, "ratio", "Ratio (B per A)", structural=True, lo=-1e4, hi=1e4,
+                    decimals=4, step=0.1, suffix=suffix)
+        text = {
+            "gear": "Gears: B turns ratio × A. Meshing gears turn opposite ways, so the "
+                    "ratio is negative: −(teeth on A ÷ teeth on B).",
+            "belt": "A belt or chain: B turns ratio × A, the same way, so the ratio is "
+                    "positive: pulley A's radius ÷ pulley B's.",
+            "rack": "Rack and pinion: the slider moves ratio × the pin's turn in radians, so "
+                    "the ratio is the pinion's radius in m/rad (or its inverse, rad/m, from "
+                    "slider to pin).",
+        }[cp.style]
+        self._note(text + " Both count from where the run starts. It is exact: no "
+                   "backlash or slip.")
+        free = self._freedom()
+        conflict = free.conflicts.get(cp.id) if free else None
+        if conflict:
+            label = QLabel(conflict)
+            label.setWordWrap(True)
+            label.setMinimumWidth(10)
+            label.setStyleSheet(ERROR_STYLE)
+            self.form.addRow(label)
+
+    def _joint_spring(self, a: Attachment, k_unit, rest_unit, c_unit, title, what) -> None:
+        """A spring and damper in the joint: stiffness, rest (may be a formula), damping."""
+        self._float(a, "joint_stiffness", title, structural=True, lo=0, hi=1e9, step=1,
+                    suffix=k_unit)
+        self._number(a, "joint_rest", f"Rest {what}", lo=-1e5, hi=1e5,
+                     decimals=2 if rest_unit == "°" else 4, step=1 if rest_unit == "°" else 0.01,
+                     suffix=rest_unit)
+        self._float(a, "joint_damping", "Joint damping", structural=True, lo=0, hi=1e9,
+                    step=0.1, suffix=c_unit)
+        if a.sprung():
+            self._note(f"Pushes the joint back to its rest {what} (from the start): "
+                       f"−stiffness × ({what} − rest) − damping × speed. It only pushes, so "
+                       "the conflict check leaves it out.")
+
+    def _limits(self, a: Attachment, unit: str, step: float, decimals: int) -> None:
+        """Optional end stops: a tick box and a value for each side."""
+        what = "angle" if unit == "°" else "travel"
+        for attr, label, default in (("limit_lo", f"Min {what}", -90.0 if unit == "°" else -0.1),
+                                     ("limit_hi", f"Max {what}", 90.0 if unit == "°" else 0.1)):
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            on = QCheckBox()
+            value = getattr(a, attr)
+            on.setChecked(value is not None)
+            spin = QDoubleSpinBox()
+            spin.setRange(-1e5, 1e5)
+            spin.setDecimals(decimals)
+            spin.setSingleStep(step)
+            spin.setSuffix(f" {unit}")
+            spin.setValue(value if value is not None else default)
+            spin.setEnabled(value is not None)
+            tip = (f"An end stop: the joint can't go past this {what} (counted from where the "
+                   "run starts). It pushes only at the end, like a rope going taut.")
+            on.setToolTip(tip)
+            spin.setToolTip(tip)
+            lay.addWidget(on)
+            lay.addWidget(spin, 1)
+
+            def commit(_=None, attr=attr, on=on, spin=spin):
+                spin.setEnabled(on.isChecked())
+                new = spin.value() if on.isChecked() else None
+                if new != getattr(a, attr):
+                    setattr(a, attr, new)
+                    self._emit(True)
+
+            on.toggled.connect(commit)
+            spin.editingFinished.connect(commit)
+            self.form.addRow(label, row)
+        if a.limit_lo is not None and a.limit_hi is not None and a.limit_lo > a.limit_hi:
+            self._note(f"Min {what} is above max {what}: the joint is held at the max.")
+
+    def _snap_choice(self, obj, attr, body_id, label) -> None:
+        """Which named point an anchor is at ("custom" otherwise); pick one to move it there."""
+        b = self.scene.body(body_id)
+        if b is None:
+            return
         w = QComboBox()
-        w.addItems(list(MOTOR_MODES))
+        w.addItem("custom")
+        for name, _ in snap_points(b):
+            w.addItem(name)
+        w.setCurrentText(snap_name(b, getattr(obj, attr)))
+        w.setToolTip(f"The named point on {b.name} this end is at. Pick another to move "
+                     "it there exactly.")
+
+        def commit(name):
+            point = snap_point(b, name)
+            if point is None:
+                return  # "custom": nothing to move to
+            setattr(obj, attr, [float(v) for v in point])
+            self._emit(True)
+            QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+        w.currentTextChanged.connect(commit)
+        self.form.addRow(label, w)
+
+    def _snap_together(self, a: Attachment) -> None:
+        """Move body B (keeping its rotation) so its anchor meets body A's exactly."""
+        b = self.scene.body(a.body_b)
+        if b is None:
+            return
+        btn = QPushButton("Snap together")
+        btn.setToolTip(f"Move {b.name}, keeping its rotation, so its point meets the point "
+                       "on A exactly")
+        message = QLabel()
+        message.setWordWrap(True)
+        message.setMinimumWidth(10)
+        message.setStyleSheet(ERROR_STYLE)
+        message.hide()
+
+        def snap():
+            why = self.scene.snap_together(a.id)
+            if why:
+                message.setText(why)
+                message.show()
+                return
+            self._emit(True)
+            self.refresh_values()
+
+        btn.clicked.connect(snap)
+        self.form.addRow("", btn)
+        self.form.addRow(message)
+
+    def _motor_choice(self, a: Attachment, free) -> None:
+        """Motor modes; the ones that insist (speed, and angle or position) are greyed out
+        when something else already decides the motion."""
+        slider = a.kind == "slider"
+        hard = ("speed", "position") if slider else ("speed", "angle")
+        push = "force" if slider else "torque"
+        w = QComboBox()
+        w.addItems(list(motor_modes(a.kind)))
         w.setCurrentText(a.motor)
         why = free.drivable.get(a.id) if free else None
-        if why and a.motor not in ("speed", "angle"):
+        if why and a.motor not in hard:
             model = w.model()
-            for mode in ("speed", "angle"):
+            for mode in hard:
                 item = model.item(w.findText(mode))
                 item.setEnabled(False)
                 item.setToolTip(why)
-            w.setToolTip(f"Speed and angle modes are off: {why} Torque mode always works: "
-                         "it pushes, it doesn't insist.")
+            w.setToolTip(f"{hard[0].capitalize()} and {hard[1]} modes are off: {why} "
+                         f"{push.capitalize()} mode always works: it pushes, it doesn't insist.")
+        elif slider:
+            w.setToolTip("none, speed (holds a speed), force (a set force), position (a "
+                         "servo that holds a position)")
         else:
             w.setToolTip("none, speed (holds a speed), torque (a set torque), angle (a "
                          "servo that holds an angle)")
@@ -746,8 +981,8 @@ class PropertyEditor(QWidget):
 
         w.currentTextChanged.connect(commit)
         self.form.addRow("Motor", w)
-        if why and a.motor not in ("speed", "angle"):
-            self._note(f"Speed and angle modes are unavailable. {why}")
+        if why and a.motor not in hard:
+            self._note(f"{hard[0].capitalize()} and {hard[1]} modes are unavailable. {why}")
 
     def _build_load(self, ld: Load):
         self._str(ld, "name", "Name")
@@ -755,6 +990,7 @@ class PropertyEditor(QWidget):
         units = {"force": "N", "torque": "N·m", "impulse": "N·s"}[ld.kind]
         if ld.kind != "torque":
             self._vec(ld, "point", "Point (m)", decimals=3)
+            self._snap_choice(ld, "point", ld.body, "Snap point")
         if ld.kind != "impulse":
             self._choice(ld, "source", "Varies by", LOAD_SOURCES)
         if ld.uses_table():
@@ -932,6 +1168,101 @@ class PropertyEditor(QWidget):
         self._time_line = line
         update()
 
+    def _build_group(self, g: Body) -> None:
+        """A compound body: where it is, its parts, what moves it; resize by ungrouping."""
+        parts = QLabel(", ".join(f"{p.name} ({p.shape}, {p.mass:g} kg)" for p in g.parts))
+        parts.setWordWrap(True)
+        parts.setMinimumWidth(10)
+        self.form.addRow("Parts", parts)
+        self._vec(g, "position", "Position (m)", decimals=3)
+        self._vec(g, "rotation", "Rotation (°)", lo=-360, hi=360, decimals=1, step=5)
+        inertia = np.linalg.eigvalsh(g.inertia_tensor())
+        mass = QLabel(f"{g.mass:.4g} kg   (inertia {', '.join(f'{v:.4g}' for v in inertia)} "
+                      "kg·m² about its principal axes)")
+        mass.setWordWrap(True)
+        mass.setMinimumWidth(10)
+        self.form.addRow("Mass", mass)
+        self._bool(g, "fixed", "Fixed in place")
+        if not g.fixed:
+            self._path(g)
+        free = self._freedom()
+        if free is not None and g.id in free.bodies:
+            can = QLabel(free.bodies[g.id].summary())
+            can.setWordWrap(True)
+            can.setMinimumWidth(10)
+            self.form.addRow("Can move", can)
+        self._drag(g)
+        split = QPushButton("Ungroup")
+        split.setToolTip("Split it back into its parts where they are now")
+        split.clicked.connect(lambda: self.ungroupRequested.emit(g.id))
+        self.form.addRow("", split)
+        self._note("A group is one rigid body: its parts can't move relative to each other, "
+                   "and its mass and inertia are theirs added up exactly, about their combined "
+                   "centre of mass (its position). Each part keeps its own friction, bounce "
+                   "and colour; ungroup to change them or to resize a part. Air drag uses the "
+                   "box round all its parts.")
+
+    def _pair_friction(self, s: Settings) -> None:
+        """Friction for particular pairs of bodies (or a body and the ground)."""
+        bodies = [(b.name, b.id) for b in self.scene.bodies]
+        for row in list(s.pair_friction):
+            line = QWidget()
+            lay = QHBoxLayout(line)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(4)
+            combos = []
+            for k, ground in ((0, False), (1, True)):
+                w = QComboBox()
+                if ground:
+                    w.addItem("Ground", "")
+                for name, bid in bodies:
+                    w.addItem(name, bid)
+                w.setCurrentIndex(max(0, w.findData(row[k])))
+                w.setMinimumWidth(60)
+                lay.addWidget(w, 1)
+                combos.append(w)
+            low = QWidget()  # its μ and a remove button, on a row of their own
+            low_lay = QHBoxLayout(low)
+            low_lay.setContentsMargins(0, 0, 0, 0)
+            low_lay.setSpacing(4)
+            mu = _spin(float(row[2]), lo=0, hi=10, step=0.05)
+            low_lay.addWidget(mu, 1)
+            gone = QToolButton()
+            gone.setText("✕")
+            gone.setToolTip("Remove this pair")
+            low_lay.addWidget(gone)
+
+            def commit(_=None, row=row, combos=combos, mu=mu):
+                row[0], row[1], row[2] = combos[0].currentData(), combos[1].currentData(), \
+                    float(mu.value())
+                self._emit(True)
+
+            def drop(_=False, row=row):
+                s.pair_friction.remove(row)
+                self._emit(True)
+                QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+            for w in combos:
+                w.currentIndexChanged.connect(commit)
+            mu.valueChanged.connect(commit)
+            gone.clicked.connect(drop)
+            self.form.addRow("Pair", line)
+            self.form.addRow("  its μ", low)
+        add = QPushButton("+ Friction for a pair")
+        add.setToolTip("Set the friction between two particular bodies, or a body and the "
+                       "ground, instead of the larger of their own two")
+        add.setEnabled(bool(bodies))
+
+        def new(_=False):
+            s.pair_friction.append([bodies[0][1], "", 0.5])
+            self._emit(True)
+            QTimer.singleShot(0, lambda: self.show_item(self.scene, self.item))
+
+        add.clicked.connect(new)
+        self.form.addRow("", add)
+        self._note("Where two things touch, the friction is the larger of their two μ, unless "
+                   "a pair above sets it.")
+
     def _build_settings(self, s: Settings):
         self._vec(s, "gravity", "Gravity (m/s²)", decimals=3)
         self._float(s, "air_density", "Air density", lo=0, hi=2000, decimals=3, step=0.05,
@@ -948,6 +1279,7 @@ class PropertyEditor(QWidget):
         self._note("A square this wide, centred on the origin. Bodies that go past its edge "
                    "fall off.")
         self._float(s, "ground_friction", "Ground friction μ", lo=0, hi=10, step=0.05)
+        self._pair_friction(s)
         self._float(s, "grid", "Snap grid", lo=0, step=0.05, suffix="m", structural=False)
         self._float(s, "arrow_scale", "Arrow scale", lo=0, decimals=5, step=0.001,
                     suffix="m/N", structural=True)
