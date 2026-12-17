@@ -24,6 +24,7 @@ from physics_sim.scene import (
     TWO_POINT_KINDS,
     Body,
     Scene,
+    cross3,
     snap_points,
 )
 from physics_sim.simulation import LoadSignal, Simulation
@@ -72,9 +73,9 @@ def segment_matrix(p0, p1, width: float) -> np.ndarray:
     else:
         x = d / length
     helper = np.array([0, 0, 1.0]) if abs(x[2]) < 0.9 else np.array([1.0, 0, 0])
-    y = np.cross(helper, x)
+    y = cross3(helper, x)
     y /= np.linalg.norm(y)
-    z = np.cross(x, y)
+    z = cross3(x, y)
     m = np.eye(4)
     m[:3, :3] = np.column_stack([x * length, y * width, z * width])
     m[:3, 3] = p0
@@ -250,7 +251,7 @@ def rotate_about(v, axis, angle: float) -> np.ndarray:
     """v turned by angle (rad) about the unit axis, right-handed (Rodrigues)."""
     v, k = np.asarray(v, float), np.asarray(axis, float)
     c, s = math.cos(angle), math.sin(angle)
-    return v * c + np.cross(k, v) * s + k * (k @ v) * (1 - c)
+    return v * c + cross3(k, v) * s + k * (k @ v) * (1 - c)
 
 
 def turn_z_to(n) -> np.ndarray:
@@ -258,9 +259,9 @@ def turn_z_to(n) -> np.ndarray:
     n = np.asarray(n, float)
     n = n / (np.linalg.norm(n) or 1.0)
     helper = np.array([1.0, 0, 0]) if abs(n[0]) < 0.9 else np.array([0, 1.0, 0])
-    x = np.cross(helper, n)
+    x = cross3(helper, n)
     x /= np.linalg.norm(x)
-    return np.column_stack([x, np.cross(n, x), n])
+    return np.column_stack([x, cross3(n, x), n])
 
 
 def girth(b: Body, rot: np.ndarray, normal: np.ndarray) -> float:
@@ -273,7 +274,7 @@ def girth(b: Body, rot: np.ndarray, normal: np.ndarray) -> float:
         axis = rot[:, 2]
         r, half = float(b.size[0]), float(b.size[1]) / 2
         # seen along n: a circle (end on) up to a rectangle half x r (side on)
-        across = float(np.linalg.norm(np.cross(axis, n)))
+        across = float(np.linalg.norm(cross3(axis, n)))
         return math.hypot(r, half * across)
     half = np.asarray(b.size, float) / 2
     corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
@@ -449,6 +450,7 @@ class Viewport(QWidget):
         # come and go with selection, and go when a rule breaks the attachment
         self._guides: dict[str, list[tuple]] = {}
         self._pin_anchors: dict[str, np.ndarray] = {}
+        self._axle_spans: dict[str, list] = {}  # pin id -> where its axle crosses each body
         self._stops: dict[str, object] = {}  # attachment id -> its end stops drawing
         self._joint_targets: dict[str, object] = {}  # coupling tool: joint id -> its dot
         self._pin = pv.Cylinder(center=(0.5, 0, 0), direction=(1, 0, 0), radius=1, height=1)
@@ -456,7 +458,9 @@ class Viewport(QWidget):
 
         p = self.plotter
         p.set_background("#F4F5F7", top="#DCE3EC")
-        p.enable_anti_aliasing("ssaa")
+        # multi-sampling: as smooth as super-sampling here, without rendering 4x the pixels
+        # (which is what made integrated graphics slow)
+        p.enable_anti_aliasing("msaa", multi_samples=8)
         self._style = _Style()
         self._style.setup(self)
         # Set through PyVista: it re-applies its stored style after every double-click
@@ -577,7 +581,7 @@ class Viewport(QWidget):
         t = a["i"] / a["n"]
         s = 0.5 - 0.5 * math.cos(math.pi * t)  # ease in and out
         p, q = a["start"], a["end"]
-        right = np.cross(p["dir"], p["up"])
+        right = cross3(p["dir"], p["up"])
         state = {
             "focal": p["focal"] + (q["focal"] - p["focal"]) * s,
             "dist": p["dist"] + (q["dist"] - p["dist"]) * s,
@@ -681,6 +685,7 @@ class Viewport(QWidget):
 
     def set_selection(self, item_id: str) -> None:
         self.selected = item_id
+        self.update_poses()  # a selected pin's guides are only placed while it is selected
         self._apply_selection_style()
         self._update_gizmo()
         self.plotter.render()
@@ -968,6 +973,7 @@ class Viewport(QWidget):
             for actor, ren, _ in guides:
                 ren.RemoveActor(actor)
         self._guides, self._links, self._pin_anchors, self._stops = {}, {}, {}, {}
+        self._axle_spans = {}
         if self._ground_actor is not None:
             for actor in self._ground_actor:
                 p.remove_actor(actor, render=False)
@@ -1276,10 +1282,16 @@ class Viewport(QWidget):
         anchor = np.asarray(anchor, float)
         ids = [i for i in (a.body_a, a.body_b) if i is not None]
         bodies = [self.scene.body(i) for i in ids]
-        spans = []
-        for b in bodies:
-            pos, rot = self._pose(b.id)
-            spans.append(line_through(b, pos, rot, anchor, axis))
+        # where the axle enters and leaves each body: distances along a line fixed in the
+        # bodies, so while running they are worked out once
+        spans = self._axle_spans.get(a.id) if self.sim is not None else None
+        if spans is None:
+            spans = []
+            for b in bodies:
+                pos, rot = self._pose(b.id)
+                spans.append(line_through(b, pos, rot, anchor, axis))
+            if self.sim is not None:
+                self._axle_spans[a.id] = spans
         disc = min(0.06, max(0.008, 0.3 * min(body_radius(b) for b in bodies)))
         found = [s_ for s_ in spans if s_ is not None]
         if found:
@@ -1309,7 +1321,9 @@ class Viewport(QWidget):
         if not guides:
             return
         self._pin_anchors[a.id] = anchor
-        self._place_anchor_dots()
+        self._place_anchor_dots(a.id)
+        if a.id != self.selected:
+            return  # its guides are hidden: placed when it is selected
         # the turn arrow at the end of the axle nearer the camera; it always shows the
         # positive (right-handed) turn about +axis
         cam = np.asarray(self.plotter.camera.position, float)
@@ -1324,11 +1338,13 @@ class Viewport(QWidget):
             name = self.scene.body(bid).name
             label.SetInput(f" {name}: {np.linalg.norm(centre - anchor):.3f} m ")
 
-    def _place_anchor_dots(self) -> None:
-        """Each pin's dot: a dark ring with a white centre, the centre drawn a hair nearer
-        the camera so it shows on top (both are drawn over the scene)."""
+    def _place_anchor_dots(self, only: str | None = None) -> None:
+        """Each pin's dot (or just one's): a dark ring with a white centre, the centre
+        drawn a hair nearer the camera so it shows on top (both are over the scene)."""
         cam = np.asarray(self.plotter.camera.position, float)
-        for aid, anchor in self._pin_anchors.items():
+        anchors = (self._pin_anchors.items() if only is None
+                   else [(only, self._pin_anchors[only])])
+        for aid, anchor in anchors:
             guides = self._guides.get(aid)
             if not guides:
                 continue

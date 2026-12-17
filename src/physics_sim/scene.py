@@ -38,6 +38,13 @@ AIR_DENSITY = 1.225  # kg/m³, sea level at 15 °C
 DEFAULT_COLORS = ["#4C78A8", "#F58518", "#54A24B", "#E45756", "#72B7B2", "#B279A2", "#9D755D"]
 
 
+def cross3(a, b) -> np.ndarray:
+    """The cross product of two 3-vectors (np.cross is slow on tiny vectors: it reshapes)."""
+    a0, a1, a2 = (float(v) for v in a)
+    b0, b1, b2 = (float(v) for v in b)
+    return np.array([a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0])
+
+
 def new_id() -> str:
     return uuid.uuid4().hex[:8]
 
@@ -163,13 +170,7 @@ class Body:
 
     def drag_local(self, local) -> tuple[float, float]:
         """drag() for a direction in the body's own frame."""
-        cd, area = shape_drag(self.shape, self.size, local)
-        if self.is_mesh:  # its own silhouette; the coefficient of the box round it
-            from physics_sim.mesh import convex_hull, projected_area
-
-            hv, hf = convex_hull(np.asarray(self.mesh_vertices, float))
-            area = projected_area(hv, hf, local)
-        return (cd if self.auto_drag else self.drag_coefficient), area
+        return DragModel(self)(local)
 
     def half_height(self) -> float:
         """Half the extent along world z (for resting a body on the ground). For a group:
@@ -864,3 +865,60 @@ def _group_extent(g: Body) -> np.ndarray:
         world = (part.matrix() @ corners.T).T + np.asarray(part.position, float)
         reach = np.maximum(reach, np.abs(world).max(axis=0))
     return 2 * reach
+
+
+class DragModel:
+    """A body's drag coefficient and exposed area for any direction in its own frame,
+    worked out once: the same values as :func:`shape_drag` (and a mesh's silhouette), but
+    cheap enough to ask every time step.
+
+    For a box both are sums over its faces weighted by |u_i|, so Cd·A and A are dot
+    products with |u|; a cylinder splits into its end and side the same way.
+    """
+
+    def __init__(self, b: Body):
+        self.fixed_cd = None if b.auto_drag else float(b.drag_coefficient)
+        self.kind = "sphere" if b.shape == "sphere" else (
+            "cylinder" if b.shape == "cylinder" else "box")
+        size = b.size
+        if self.kind == "sphere":
+            r = max(size[0], 1e-6)
+            self.area0, self.cd0 = math.pi * r * r, SPHERE_CD
+        elif self.kind == "cylinder":
+            r, length = max(size[0], 1e-6), max(size[1], 1e-6)
+            ratio = length / (2 * r)
+            self.end, self.side = math.pi * r * r, 2 * r * length
+            self.cd_end = _lookup(_CYL_AXIAL_CD, ratio)
+            self.cd_side = _lookup(_CYL_CROSS_CD, ratio)
+        else:
+            dims = [max(v, 1e-6) for v in size[:3]]
+            faces = [dims[(i + 1) % 3] * dims[(i + 2) % 3] for i in range(3)]
+            self.faces = np.array(faces)
+            self.face_cda = np.array([faces[i] * _lookup(_FACE_CD, dims[i] / math.sqrt(faces[i]))
+                                      for i in range(3)])
+        self.silhouette = None
+        if b.is_mesh:  # its own silhouette: half the sum of |n·u|·area over its hull
+            from physics_sim.mesh import convex_hull
+
+            hv, hf = convex_hull(np.asarray(b.mesh_vertices, float))
+            self.silhouette = 0.5 * np.cross(hv[hf[:, 1]] - hv[hf[:, 0]],
+                                             hv[hf[:, 2]] - hv[hf[:, 0]])
+
+    def __call__(self, local) -> tuple[float, float]:
+        u = np.abs(np.asarray(local, float))
+        n = math.sqrt(float(u @ u))
+        u = u / n if n > 1e-12 else np.array([0.0, 0.0, 1.0])
+        if self.kind == "sphere":
+            cd, area = self.cd0, self.area0
+        elif self.kind == "cylinder":
+            cos = float(u[2])
+            sin = math.sqrt(max(0.0, 1 - cos * cos))
+            end, side = self.end * cos, self.side * sin
+            area = end + side
+            cd = (end * self.cd_end + side * self.cd_side) / area
+        else:
+            area = float(self.faces @ u)
+            cd = float(self.face_cda @ u) / area
+        if self.silhouette is not None:
+            area = float(0.5 * np.abs(self.silhouette @ u).sum())
+        return (cd if self.fixed_cd is None else self.fixed_cd), area

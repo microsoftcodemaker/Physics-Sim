@@ -241,11 +241,20 @@ class PropertyEditor(QWidget):
             fn()
 
     def set_readout(self, text: str) -> None:
+        if text == self.readout.text() and self.readout.isVisible() == bool(text):
+            return
         was_visible = self.readout.isVisible()
         self.readout.setVisible(bool(text))
         self.readout.setText(text)
-        if text and (not was_visible or self.readout.sizeHint().width() > self.readout.width()):
-            self._fit_width()
+        # measuring the label is slow (it lays out every line), so only when its longest
+        # line gets longer than any shown since it appeared; the font is fixed-width
+        longest = max((len(line) for line in text.splitlines()), default=0)
+        if not was_visible:
+            self._readout_chars = 0
+        if text and longest > getattr(self, "_readout_chars", 0):
+            self._readout_chars = longest
+            if not was_visible or self.readout.sizeHint().width() > self.readout.width():
+                self._fit_width()
 
     def _id(self) -> str:
         return getattr(self.item, "id", "")
@@ -1392,8 +1401,12 @@ class PlotPanel(QWidget):
         for name in sorted(self._checked):
             if name not in self._curves:
                 color = self.PALETTE[len(self._curves) % len(self.PALETTE)]
-                self._curves[name] = self.plot.plot(name=self._label(name),
-                                                    pen=pg.mkPen(color, width=2))
+                self._curves[name] = curve = self.plot.plot(name=self._label(name),
+                                                            pen=pg.mkPen(color, width=2))
+                # draw about one point per pixel, keeping each pixel's highs and lows, so a
+                # long run plots as fast as a short one and no peak is lost
+                curve.setDownsampling(auto=True, method="peak")
+                curve.setClipToView(True)
         self._label_axis()
         self.update_data(self._recorder)
 
@@ -1413,7 +1426,9 @@ class PlotPanel(QWidget):
             for c in self._curves.values():
                 c.setData([], [])
             return
-        data = np.asarray(recorder.rows)
+        if not self._curves:
+            return  # nothing ticked: nothing to draw
+        data = recorder.array()
         t = data[:, 0]
         for name, curve in self._curves.items():
             if name in recorder.names:

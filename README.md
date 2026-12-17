@@ -193,7 +193,8 @@ motors, a bang-bang loop, impulses, mistakes); imported meshes (units and densit
 MuJoCo's, a concave L's volume and centroid, resting at half its height, drag from its
 silhouette, snap points at its corners); compound bodies (mass and inertia against the parallel-axis sum and MuJoCo's own,
 spinning at τ/I, a grouped compound pendulum's period, loads and attachments moved on grouping
-and back on ungrouping, one body to the conflict check); contact materials (bounce heights e²·h for e = 0.3–0.95 from 0.2, 1 and 3 m,
+and back on ungrouping, one body to the conflict check); speed-ups (precomputed and batched drag, quaternion pin angles and the recorder array give
+the same numbers as before; drag follows the body's simulated rotation); contact materials (bounce heights e²·h for e = 0.3–0.95 from 0.2, 1 and 3 m,
 the same for any mass, rolling friction slowing a ball at μr·g/(1.4 r), friction the larger of
 two unless a pair sets it); joint springs (a slider oscillating at 2π√(m/k), a torsion spring at 2π√(I/k),
 damping decaying by the log decrement, a vertical slider sagging m·g/k and following a formula
@@ -210,6 +211,26 @@ table needs against m·A·ω² and its weight, friction carrying a box, a jolt-f
 turns, position-only drives, conflicts with welds and pins, no fight with the ground); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
+
+### Speed
+
+A frame at 60 fps has 16.7 ms. Each frame runs about 17 MuJoCo steps (1 ms each), with the
+app's own forces, motors and formulas worked out before every step, then draws once. What
+keeps that inside the frame without changing any result:
+
+- Air drag for every body is worked out at once with array arithmetic, from each body's
+  drag coefficient and area precomputed as sums over its faces (the same values, checked to
+  1e-12 in `tests\test_speedups.py`).
+- Pin angles come from body quaternions in plain arithmetic (the same angle as the matrix
+  formula, to 1e-12 rad).
+- Recordings are kept in an array that grows by doubling, so plotting a long run doesn't
+  rebuild it; plots draw about one point per pixel, keeping each pixel's highs and lows.
+- A pin's axle is intersected with its bodies once per run; its guides are placed only while
+  it is selected; the readout panel measures its text only when a line gets longer.
+- Multi-sample anti-aliasing instead of super-sampling (which drew 4× the pixels).
+
+Measured on the four-bar example after a minute's run with three curves plotted: 16.8 ms a
+frame with spikes to 36 ms before, 9.3 ms (worst 11.9 ms) after.
 
 ### Stated tolerances
 

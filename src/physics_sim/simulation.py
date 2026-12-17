@@ -50,8 +50,10 @@ from physics_sim.scene import (
     Attachment,
     Body,
     Coupling,
+    DragModel,
     Load,
     Scene,
+    cross3,
     matrix_to_euler_xyz,
     matrix_to_quat,
 )
@@ -667,6 +669,9 @@ class Simulation:
 
         self._body_index = {b.id: m.body(f"b_{b.id}").id for b in self.scene.bodies}
         self._moving = [b for b in self.scene.bodies if not b.fixed]
+        self._drag_models = {b.id: DragModel(b) for b in self._moving}
+        self._setup_drag()
+        self._one_readout: tuple = (None, None)  # ((time, attachment id), its readout)
         coupled = coupled_joints(self.scene)
         for c in self._constraints:
             a = c.attachment
@@ -685,7 +690,6 @@ class Simulation:
         self._load_vectors: dict[str, np.ndarray] = {}  # world vectors, for arrows
         self._motor_values: dict[str, tuple[float, float]] = {}
         self._motor_state: dict[str, tuple[bool, float | None]] = {}  # stalled, target
-        self._drag_values: dict[str, tuple[float, float, float]] = {}  # |F|, Cd, A
         self._readouts: dict[str, Readout] = {}
         self._readouts_at = -1.0
         self._load_on = {ld.id: ld.enabled for ld in self.scene.loads}
@@ -698,12 +702,18 @@ class Simulation:
         # where each pin starts: body1's orientation relative to body2, and the axis in
         # body2's frame; angles are measured from here and unwrapped every step
         self._pin_start: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._pin_quat: dict[str, tuple] = {}
         self._pin_angles: dict[str, float] = {}
         for c in self._constraints:
             if c.attachment.kind == "pin":
                 q0 = self._relative_rotation(c)
                 self._pin_start[c.attachment.id] = (q0, q0 @ c.axis1)
                 self._pin_angles[c.attachment.id] = 0.0
+                # the same as quaternions, for the per-step update: the start's relative
+                # turn (inverted) and the axis in body2's frame
+                w, x, y, z = self._relative_quat(c)
+                self._pin_quat[c.attachment.id] = ((w, -x, -y, -z),
+                                                   tuple(float(v) for v in q0 @ c.axis1))
 
         try:
             self._setup_formulas()
@@ -1028,9 +1038,13 @@ class Simulation:
             return self._pin_speed(c)
         if q == "L0":
             return c.start_distance
-        if self._readouts_at != self.time:
-            self._readouts = self._compute_readouts()
-        r = self._readouts[attachment_id]
+        if self._readouts_at == self.time:
+            r = self._readouts[attachment_id]
+        else:  # mid-frame (a formula or rule): just this one, kept for this instant
+            key = (self.time, attachment_id)
+            if self._one_readout[0] != key:
+                self._one_readout = (key, self._compute_readouts(only=attachment_id)[attachment_id])
+            r = self._one_readout[1]
         if q in ("Fx", "Fy", "Fz"):
             return float(r.force["xyz".index(q[1])])
         if q in ("Mx", "My", "Mz"):
@@ -1047,13 +1061,29 @@ class Simulation:
         r2 = self.body_pose(c.body2)[1] if c.body2 is not None else np.eye(3)
         return r2.T @ r1
 
+    def _relative_quat(self, c: _Constraint) -> tuple[float, float, float, float]:
+        """Body1's orientation in body2's frame, as a quaternion (w, x, y, z)."""
+        d = self.data
+        w1, x1, y1, z1 = d.xquat[self._body_index[c.body1]].tolist()
+        if c.body2 is None:
+            return w1, x1, y1, z1
+        w2, x2, y2, z2 = d.xquat[self._body_index[c.body2]].tolist()
+        x2, y2, z2 = -x2, -y2, -z2  # conj(q2) ⊗ q1
+        return (w2 * w1 - x2 * x1 - y2 * y1 - z2 * z1,
+                w2 * x1 + x2 * w1 + y2 * z1 - z2 * y1,
+                w2 * y1 - x2 * z1 + y2 * w1 + z2 * x1,
+                w2 * z1 + x2 * y1 - y2 * x1 + z2 * w1)
+
     def _update_pin_angle(self, c: _Constraint) -> None:
-        q0, axis2 = self._pin_start[c.attachment.id]
-        delta = self._relative_rotation(c) @ q0.T  # turn since the start, body2's frame
-        sin = 0.5 * float(np.dot([delta[2, 1] - delta[1, 2], delta[0, 2] - delta[2, 0],
-                                  delta[1, 0] - delta[0, 1]], axis2))
-        cos = 0.5 * (float(np.trace(delta)) - 1.0)
-        raw = math.atan2(sin, cos)
+        # the turn since the start, delta = rel ⊗ conj(rel0), in body2's frame; its angle
+        # about the axis: sin = 2w (v·axis), cos = w² - |v|² (atan2 ignores the scale)
+        (a, b, cc, dd), (ax, ay, az) = self._pin_quat[c.attachment.id]
+        w1, x1, y1, z1 = self._relative_quat(c)
+        w = w1 * a - x1 * b - y1 * cc - z1 * dd
+        x = w1 * b + x1 * a + y1 * dd - z1 * cc
+        y = w1 * cc - x1 * dd + y1 * a + z1 * b
+        z = w1 * dd + x1 * cc - y1 * b + z1 * a
+        raw = math.atan2(2 * w * (x * ax + y * ay + z * az), w * w - (x * x + y * y + z * z))
         prev = self._pin_angles[c.attachment.id]
         step = (raw - prev + math.pi) % (2 * math.pi) - math.pi
         self._pin_angles[c.attachment.id] = prev + step
@@ -1141,7 +1171,7 @@ class Simulation:
     def _add_force(self, body_id: str, force, point) -> None:
         i = self._body_index[body_id]
         self.data.xfrc_applied[i, :3] += force
-        self.data.xfrc_applied[i, 3:] += np.cross(np.asarray(point) - self.data.xipos[i], force)
+        self.data.xfrc_applied[i, 3:] += cross3(np.asarray(point) - self.data.xipos[i], force)
 
     def _add_torque(self, body_id: str | None, torque) -> None:
         if self._is_moving(body_id):
@@ -1149,7 +1179,7 @@ class Simulation:
 
     def _apply_forces(self, peek: bool = False) -> None:
         """Fill xfrc_applied for the current state. With peek, impulses are left alone."""
-        d, s, t = self.data, self.scene.settings, self.time
+        d, t = self.data, self.time
         d.xfrc_applied[:] = 0
         dt = self.model.opt.timestep
         self._update_formulas()
@@ -1192,13 +1222,7 @@ class Simulation:
             else:
                 self._add_torque(ld.body, vec)
 
-        for b in self._moving:
-            vel = self._velocity(b.id)
-            i = self._body_index[b.id]
-            if s.linear_drag or s.angular_drag:
-                d.xfrc_applied[i, :3] -= s.linear_drag * vel[3:]
-                d.xfrc_applied[i, 3:] -= s.angular_drag * vel[:3]
-            self._drag_values[b.id] = self._air_drag(b, vel[3:], i, dt)
+        self._apply_drag(dt)
 
         for c in self._constraints:
             if c.slide_dof >= 0:
@@ -1265,29 +1289,104 @@ class Simulation:
         # on the carriage's joint: the reaction falls on body A (or the ground) by itself
         d.qfrc_applied[c.slide_dof] = force
 
-    def _air_drag(self, b: Body, v: np.ndarray, i: int, dt: float) -> tuple[float, float, float]:
-        """Apply F = -½ ρ Cd A |v| v at the body's centre; return (|F|, Cd, A)."""
-        speed = float(np.linalg.norm(v))
-        rho = self.scene.settings.air_density
-        if rho <= 0 or speed < 1e-9:
-            return 0.0, *b.drag(v if speed > 1e-9 else [0.0, 0.0, -1.0])
-        cd, area = b.drag(v / speed)
-        force = 0.5 * rho * cd * area * speed * speed
-        # never more than stops the body within one step (keeps huge Cd values stable)
-        force = min(force, b.mass * speed / dt)
-        self.data.xfrc_applied[i, :3] -= force * v / speed
-        return force, cd, area
-
     def air_drag(self, body_id: str) -> tuple[float, float, float]:
         """(drag force magnitude in N, drag coefficient, exposed area in m²) right now."""
-        return self._drag_values.get(body_id, (0.0, 0.0, 0.0))
+        k = self._drag_row.get(body_id)
+        if k is None:
+            return 0.0, 0.0, 0.0
+        force, cd, area = self._drag_now[k]
+        return float(force), float(cd), float(area)
+
+    def _setup_drag(self) -> None:
+        """Every moving body's drag, as arrays: the same sums as DragModel, worked out for
+        all bodies at once each step."""
+        bodies = self._moving
+        n = len(bodies)
+        self._drag_idx = np.array([self._body_index[b.id] for b in bodies], int)
+        self._drag_root = self.model.body_rootid[self._drag_idx]
+        self._drag_row = {b.id: k for k, b in enumerate(bodies)}
+        self._drag_now = np.zeros((n, 3))  # |F|, Cd, A
+        self._drag_mass = np.array([b.mass for b in bodies], float)
+        kinds = [self._drag_models[b.id].kind for b in bodies]
+        self._drag_kind = np.array([("box", "cylinder", "sphere").index(k) for k in kinds])
+        self._drag_faces = np.zeros((n, 3))
+        self._drag_face_cda = np.zeros((n, 3))
+        self._drag_cyl = np.zeros((n, 4))  # end, side, Cd end, Cd side
+        self._drag_sphere = np.zeros((n, 2))  # area, Cd
+        self._drag_fixed = np.full(n, np.nan)  # Cd when not worked out from the shape
+        self._drag_mesh = []  # (row, model): meshes use their own silhouette
+        for k, b in enumerate(bodies):
+            m = self._drag_models[b.id]
+            if m.kind == "box":
+                self._drag_faces[k], self._drag_face_cda[k] = m.faces, m.face_cda
+            elif m.kind == "cylinder":
+                self._drag_cyl[k] = (m.end, m.side, m.cd_end, m.cd_side)
+            else:
+                self._drag_sphere[k] = (m.area0, m.cd0)
+            if m.fixed_cd is not None:
+                self._drag_fixed[k] = m.fixed_cd
+            if m.silhouette is not None:
+                self._drag_mesh.append((k, m))
+
+    def _apply_drag(self, dt: float) -> None:
+        """Air drag F = -½ ρ Cd A |v| v (and the extra damping) on every moving body."""
+        if not len(self._drag_idx):
+            return
+        d, s = self.data, self.scene.settings
+        idx = self._drag_idx
+        cvel = d.cvel[idx]
+        w = cvel[:, :3]
+        # velocity of each body's origin: cvel is about its tree's centre of mass
+        # (v + ω × r written out: np.cross is slow on small arrays)
+        r = d.xpos[idx] - d.subtree_com[self._drag_root]
+        v = cvel[:, 3:].copy()
+        v[:, 0] += w[:, 1] * r[:, 2] - w[:, 2] * r[:, 1]
+        v[:, 1] += w[:, 2] * r[:, 0] - w[:, 0] * r[:, 2]
+        v[:, 2] += w[:, 0] * r[:, 1] - w[:, 1] * r[:, 0]
+        if s.linear_drag or s.angular_drag:
+            d.xfrc_applied[idx, :3] -= s.linear_drag * v
+            d.xfrc_applied[idx, 3:] -= s.angular_drag * w
+        speed = np.sqrt(np.einsum("ij,ij->i", v, v))
+        moving = speed > 1e-9
+        if moving.all():
+            flow = v / speed[:, None]
+        else:
+            flow = np.where(moving[:, None], v / np.where(moving, speed, 1.0)[:, None],
+                            np.array([0.0, 0.0, -1.0]))
+        rot = d.xmat[idx].reshape(-1, 3, 3)
+        u = np.abs(np.einsum("nji,nj->ni", rot, flow))  # in each body's frame, as turned now
+        u /= np.sqrt(np.einsum("ij,ij->i", u, u))[:, None]
+        box_area = np.einsum("ij,ij->i", self._drag_faces, u)
+        box_cda = np.einsum("ij,ij->i", self._drag_face_cda, u)
+        cos = u[:, 2]
+        sin = np.sqrt(np.maximum(0.0, 1 - cos * cos))
+        end, side = self._drag_cyl[:, 0] * cos, self._drag_cyl[:, 1] * sin
+        cyl_area = end + side
+        cyl_cda = end * self._drag_cyl[:, 2] + side * self._drag_cyl[:, 3]
+        area = np.choose(self._drag_kind, [box_area, cyl_area, self._drag_sphere[:, 0]])
+        cda = np.choose(self._drag_kind, [box_cda, cyl_cda,
+                                          self._drag_sphere[:, 0] * self._drag_sphere[:, 1]])
+        for k, m in self._drag_mesh:
+            area[k] = float(0.5 * np.abs(m.silhouette @ u[k]).sum())
+        cd = np.where(np.isnan(self._drag_fixed), cda / np.where(area > 0, area, 1.0),
+                      self._drag_fixed)
+        rho = s.air_density
+        force = np.zeros(len(idx))
+        if rho > 0:
+            force = 0.5 * rho * cd * area * speed * speed
+            # never more than stops the body within one step (keeps huge Cd values stable)
+            force = np.minimum(force, self._drag_mass * speed / dt)
+            d.xfrc_applied[idx, :3] -= (force * moving)[:, None] * flow
+        self._drag_now[:, 0], self._drag_now[:, 1], self._drag_now[:, 2] = force, cd, area
 
     # ---- results
 
     def readouts(self) -> dict[str, Readout]:
         return self._readouts
 
-    def _compute_readouts(self) -> dict[str, Readout]:
+    def _compute_readouts(self, only: str | None = None) -> dict[str, Readout]:
+        """Every attachment's readout now; or, with ``only``, just that one (what a
+        formula reading one attachment needs every step, without working out the rest)."""
         d, m = self.data, self.model
         eq_rows: dict[int, list[int]] = {}
         limit_rows: dict[int, list[int]] = {}
@@ -1305,6 +1404,8 @@ class Simulation:
         out: dict[str, Readout] = {}
         for c in self._constraints:
             a = c.attachment
+            if only is not None and a.id != only:
+                continue
             r = Readout(np.zeros(3), np.zeros(3), np.zeros(3), on_body=c.body1,
                         broken=a.id in self.broken)
             if a.kind in ("pin", "weld", "slider", "ball"):
@@ -1327,7 +1428,7 @@ class Simulation:
                     gen = jac[rows, dof : dof + 6].T @ d.efc_force[rows]
                     r.force = gen[:3].copy()
                     # moment about the anchor (the free joint's torque acts about the body origin)
-                    r.torque = rot @ gen[3:] + np.cross(pos - r.point, r.force)
+                    r.torque = rot @ gen[3:] + cross3(pos - r.point, r.force)
                 r.motor_torque, r.motor_speed = self._motor_values.get(a.id, (0.0, 0.0))
                 r.stalled, r.target = self._motor_state.get(a.id, (False, None))
                 r.angle = math.degrees(self._pin_angles.get(a.id, 0.0))
@@ -1359,6 +1460,8 @@ class Simulation:
                 else:
                     r.tension = -float(sum(d.efc_force[i] for i in eq_rows.get(c.eq_ids[0], [])))
             out[a.id] = r
+        if only is not None:
+            return out
         for cp, eq in self._couplings:
             # joint B gets +f along its coordinate, joint A gets -ratio·f (N·m or N)
             f = float(sum(d.efc_force[i] for i in eq_rows.get(eq, [])))
@@ -1491,16 +1594,28 @@ class Recorder:
         self.names = names
         self.units = units or [""] * len(names)
         self.rows: list[list[float]] = []
+        # the same rows in an array that grows by doubling, so plotting a long run doesn't
+        # convert the whole recording again every few frames
+        self._array = np.empty((256, len(names)))
 
     def unit(self, name: str) -> str:
         return self.units[self.names.index(name)]
 
     def add(self, row: list[float]) -> None:
+        n = len(self.rows)
+        if n == len(self._array):
+            grown = np.empty((2 * n, self._array.shape[1]))
+            grown[:n] = self._array
+            self._array = grown
+        self._array[n] = row
         self.rows.append(row)
 
+    def array(self) -> np.ndarray:
+        """Every row so far, as an array (a view: don't keep it past the next add)."""
+        return self._array[: len(self.rows)]
+
     def column(self, name: str) -> np.ndarray:
-        i = self.names.index(name)
-        return np.array([r[i] for r in self.rows])
+        return self.array()[:, self.names.index(name)].copy()
 
     def save_csv(self, path: str | Path) -> None:
         with open(path, "w", newline="", encoding="utf-8") as fh:
