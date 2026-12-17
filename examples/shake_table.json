@@ -23,6 +23,8 @@
       "mass": 40.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#9AA3AD",
       "auto_drag": true,
       "driven": true,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "335af66b"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "d4eb6116"
     },
     {
       "name": "Tower",
@@ -61,6 +68,8 @@
       "mass": 3.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#F58518",
       "auto_drag": true,
       "driven": false,
@@ -76,7 +85,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "37a555e1"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "902d956d"
     },
     {
       "name": "Post",
@@ -99,6 +113,8 @@
       "mass": 2.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#5B6670",
       "auto_drag": true,
       "driven": false,
@@ -114,7 +130,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "49a3ec5b"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "4a7fb247"
     },
     {
       "name": "Lamp",
@@ -137,6 +158,8 @@
       "mass": 0.5,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#E45756",
       "auto_drag": true,
       "driven": false,
@@ -152,15 +175,20 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "913cdaf8"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "612ece51"
     }
   ],
   "attachments": [
     {
       "name": "Post base",
       "kind": "weld",
-      "body_a": "335af66b",
-      "body_b": "49a3ec5b",
+      "body_a": "d4eb6116",
+      "body_b": "4a7fb247",
       "point_a": [
         0.4,
         0,
@@ -187,14 +215,20 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "decf602d"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "30849fcc"
     },
     {
       "name": "Cord",
       "kind": "rope",
-      "body_a": "49a3ec5b",
-      "body_b": "913cdaf8",
+      "body_a": "4a7fb247",
+      "body_b": "612ece51",
       "point_a": [
         0,
         0,
@@ -221,8 +255,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "ecbef72d"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "f0bd6e17"
     }
   ],
   "loads": [],
@@ -235,7 +275,7 @@
       "unit": "m",
       "lo": 0.0,
       "hi": 0.08,
-      "id": "380852db"
+      "id": "7a03a873"
     },
     {
       "name": "freq",
@@ -245,7 +285,7 @@
       "unit": "Hz",
       "lo": 0.2,
       "hi": 5.0,
-      "id": "ca2d8396"
+      "id": "770a52ca"
     },
     {
       "name": "table_accel",
@@ -255,7 +295,7 @@
       "unit": "m/s\u00b2",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "a9f4658c"
+      "id": "ace2edf5"
     }
   ],
   "rules": [
@@ -271,7 +311,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "0d37584f"
+      "id": "1dcb89a0"
     }
   ],
   "settings": {
@@ -288,6 +328,8 @@
     "ground_size": 4.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }

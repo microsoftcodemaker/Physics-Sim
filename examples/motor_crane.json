@@ -23,6 +23,8 @@
       "mass": 1.0,
       "fixed": true,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#9AA3AD",
       "auto_drag": true,
       "driven": false,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "7f4d3bdd"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "758e73e2"
     },
     {
       "name": "Arm",
@@ -61,6 +68,8 @@
       "mass": 2.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#F58518",
       "auto_drag": true,
       "driven": false,
@@ -76,7 +85,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "055ea512"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "9bfff059"
     },
     {
       "name": "Load",
@@ -99,6 +113,8 @@
       "mass": 1.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#54A24B",
       "auto_drag": true,
       "driven": false,
@@ -114,15 +130,20 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "4c5b56a2"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "6090bfca"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "7f4d3bdd",
-      "body_b": "055ea512",
+      "body_a": "758e73e2",
+      "body_b": "9bfff059",
       "point_a": [
         0,
         0,
@@ -149,14 +170,20 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "7f335582"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "aac53bd8"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "055ea512",
-      "body_b": "4c5b56a2",
+      "body_a": "9bfff059",
+      "body_b": "6090bfca",
       "point_a": [
         0.45,
         0,
@@ -183,8 +210,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "fc623625"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "33ea7b2c"
     }
   ],
   "loads": [],
@@ -204,6 +237,8 @@
     "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }

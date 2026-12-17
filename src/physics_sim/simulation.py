@@ -1038,6 +1038,8 @@ class Simulation:
             return self._pin_speed(c)
         if q == "L0":
             return c.start_distance
+        if q in ("limit", "at_limit") and self._readouts_at != self.time:
+            return self._stop_reading(c, q)
         if self._readouts_at == self.time:
             r = self._readouts[attachment_id]
         else:  # mid-frame (a formula or rule): just this one, kept for this instant
@@ -1060,6 +1062,21 @@ class Simulation:
         r1 = self.body_pose(c.body1)[1]
         r2 = self.body_pose(c.body2)[1] if c.body2 is not None else np.eye(3)
         return r2.T @ r1
+
+    def _stop_reading(self, c: _Constraint, q: str) -> float:
+        """A joint's end-stop push or at_limit, from its own limit rows only (a rule
+        watching a stop asks every step; the full readout works out every force)."""
+        a, d, m = c.attachment, self.data, self.model
+        if c.joint_id < 0 or not a.limited() or d.nl == 0:
+            return 0.0  # no stop is touched anywhere (MuJoCo counts the limit rows)
+        n = d.nefc
+        rows = np.flatnonzero((d.efc_type[:n] == mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT)
+                              & (d.efc_id[:n] == c.joint_id))
+        total = float(d.efc_force[rows].sum()) if len(rows) else 0.0
+        if q == "at_limit":
+            return float(len(rows) > 0 and total > 1e-9)
+        lo, hi = m.jnt_range[c.joint_id]
+        return total if d.qpos[c.slide_qadr] < 0.5 * (lo + hi) else -total
 
     def _relative_quat(self, c: _Constraint) -> tuple[float, float, float, float]:
         """Body1's orientation in body2's frame, as a quaternion (w, x, y, z)."""
@@ -1327,6 +1344,10 @@ class Simulation:
                 self._drag_fixed[k] = m.fixed_cd
             if m.silhouette is not None:
                 self._drag_mesh.append((k, m))
+        self._drag_sphere_area = self._drag_sphere[:, 0].copy()
+        self._drag_sphere_cda = self._drag_sphere[:, 0] * self._drag_sphere[:, 1]
+        self._drag_has_cyl = bool((self._drag_kind == 1).any())
+        self._drag_has_fixed = bool(np.isfinite(self._drag_fixed).any())
 
     def _apply_drag(self, dt: float) -> None:
         """Air drag F = -½ ρ Cd A |v| v (and the extra damping) on every moving body."""
@@ -1356,20 +1377,21 @@ class Simulation:
         rot = d.xmat[idx].reshape(-1, 3, 3)
         u = np.abs(np.einsum("nji,nj->ni", rot, flow))  # in each body's frame, as turned now
         u /= np.sqrt(np.einsum("ij,ij->i", u, u))[:, None]
-        box_area = np.einsum("ij,ij->i", self._drag_faces, u)
-        box_cda = np.einsum("ij,ij->i", self._drag_face_cda, u)
-        cos = u[:, 2]
-        sin = np.sqrt(np.maximum(0.0, 1 - cos * cos))
-        end, side = self._drag_cyl[:, 0] * cos, self._drag_cyl[:, 1] * sin
-        cyl_area = end + side
-        cyl_cda = end * self._drag_cyl[:, 2] + side * self._drag_cyl[:, 3]
-        area = np.choose(self._drag_kind, [box_area, cyl_area, self._drag_sphere[:, 0]])
-        cda = np.choose(self._drag_kind, [box_cda, cyl_cda,
-                                          self._drag_sphere[:, 0] * self._drag_sphere[:, 1]])
+        # each body's coefficients are zero for the shapes it isn't, so the sums below
+        # are exactly its own shape's values
+        area = np.einsum("ij,ij->i", self._drag_faces, u) + self._drag_sphere_area
+        cda = np.einsum("ij,ij->i", self._drag_face_cda, u) + self._drag_sphere_cda
+        if self._drag_has_cyl:
+            cos = u[:, 2]
+            sin = np.sqrt(np.maximum(0.0, 1 - cos * cos))
+            end, side = self._drag_cyl[:, 0] * cos, self._drag_cyl[:, 1] * sin
+            area += end + side
+            cda += end * self._drag_cyl[:, 2] + side * self._drag_cyl[:, 3]
         for k, m in self._drag_mesh:
             area[k] = float(0.5 * np.abs(m.silhouette @ u[k]).sum())
-        cd = np.where(np.isnan(self._drag_fixed), cda / np.where(area > 0, area, 1.0),
-                      self._drag_fixed)
+        cd = cda / area
+        if self._drag_has_fixed:
+            cd = np.where(np.isnan(self._drag_fixed), cd, self._drag_fixed)
         rho = s.air_density
         force = np.zeros(len(idx))
         if rho > 0:
@@ -1388,17 +1410,19 @@ class Simulation:
         """Every attachment's readout now; or, with ``only``, just that one (what a
         formula reading one attachment needs every step, without working out the rest)."""
         d, m = self.data, self.model
-        eq_rows: dict[int, list[int]] = {}
-        limit_rows: dict[int, list[int]] = {}
-        stop_rows: dict[int, list[int]] = {}  # joint id -> active end-stop rows
-        for i in range(d.nefc):
-            kind = d.efc_type[i]
-            if kind == mujoco.mjtConstraint.mjCNSTR_EQUALITY:
-                eq_rows.setdefault(int(d.efc_id[i]), []).append(i)
-            elif kind == mujoco.mjtConstraint.mjCNSTR_LIMIT_TENDON:
-                limit_rows.setdefault(int(d.efc_id[i]), []).append(i)
-            elif kind == mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT:
-                stop_rows.setdefault(int(d.efc_id[i]), []).append(i)
+        # constraint rows by what they belong to, from plain lists (reading numpy arrays
+        # one element at a time is slow) and skipping contacts, often most of the rows
+        types = d.efc_type[: d.nefc]
+        ids = d.efc_id[: d.nefc].tolist()
+        groups = []
+        for kind in (mujoco.mjtConstraint.mjCNSTR_EQUALITY,
+                     mujoco.mjtConstraint.mjCNSTR_LIMIT_TENDON,
+                     mujoco.mjtConstraint.mjCNSTR_LIMIT_JOINT):
+            rows: dict[int, list[int]] = {}
+            for i in np.flatnonzero(types == kind).tolist():
+                rows.setdefault(ids[i], []).append(i)
+            groups.append(rows)
+        eq_rows, limit_rows, stop_rows = groups  # stop rows: joint id -> active end stops
 
         jac = None
         out: dict[str, Readout] = {}

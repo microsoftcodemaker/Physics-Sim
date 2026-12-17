@@ -146,6 +146,97 @@ def shake_table() -> Scene:
     return s
 
 
+def workshop() -> Scene:
+    """A capability demo: a geared rack drive, a servo gantry carrying a swinging compound
+    hook, a sprung arm against its end stops, bouncing and rolling balls; live sliders and
+    rules on top. Drag "drive" past 2.8 and the Overspeed rule sets it back."""
+    s = Scene()
+    s.settings.ground_size = 6.0
+
+    # --- a geared rack drive: pinion -> gear (2:1) -> rack, between end stops
+    s.add_body("box", position=[-1.05, 0.05, 0.75], size=[1.1, 0.06, 0.9],
+               fixed=True).name = "Gear frame"
+    s.bodies[-1].color = "#5B6670"
+    pinion = s.add_body("cylinder", position=[-1.5, -0.1, 0.9], mass=1.0)
+    pinion.name, pinion.size, pinion.rotation = "Pinion", [0.15, 0.04, 0.0], [90.0, 0.0, 0.0]
+    pinion.color = "#E4572E"
+    gear = s.add_body("cylinder", position=[-1.04, -0.1, 0.9], mass=3.0)
+    gear.name, gear.size, gear.rotation = "Gear", [0.3, 0.04, 0.0], [90.0, 0.0, 0.0]
+    gear.color = "#F2A541"
+    rack = s.add_body("box", position=[-1.04, -0.1, 0.565], size=[1.4, 0.05, 0.05], mass=1.0)
+    rack.name, rack.color = "Rack", "#9AA3AD"
+    drive = s.add_attachment("pin", body_a=None, point_a=[-1.5, -0.1, 0.9], body_b=pinion.id,
+                             axis=[0, 1, 0], motor="speed", motor_speed="drive*cos(0.8*t)",
+                             motor_torque=30.0)
+    drive.name = "Drive pin"
+    gear_pin = s.add_attachment("pin", body_a=None, point_a=[-1.04, -0.1, 0.9], body_b=gear.id,
+                                axis=[0, 1, 0])
+    gear_pin.name = "Gear pin"
+    rack_slide = s.add_attachment("slider", body_a=None, point_a=[-1.04, -0.1, 0.565],
+                                  body_b=rack.id, axis=[1, 0, 0], limit_lo=-0.45,
+                                  limit_hi=0.45)
+    rack_slide.name = "Rack slide"
+    s.add_coupling(drive.id, gear_pin.id, ratio=-0.5, style="gear").name = "Mesh"
+    s.add_coupling(gear_pin.id, rack_slide.id, ratio=0.3, style="rack").name = "Rack drive"
+
+    # --- a gantry: a servo trolley on a beam, a compound hook swinging on a ball joint
+    s.add_body("box", position=[0.2, 0.0, 1.6], size=[2.0, 0.1, 0.1], fixed=True).name = "Beam"
+    s.bodies[-1].color = "#5B6670"
+    trolley = s.add_body("box", position=[0.2, 0.0, 1.5], size=[0.2, 0.15, 0.1], mass=2.0)
+    trolley.name, trolley.color = "Trolley", "#4C78A8"
+    slide = s.add_attachment("slider", body_a=s.bodies[-2].id, point_a=[0, 0, -0.05],
+                             body_b=trolley.id, point_b=[0, 0, 0.05], axis=[1, 0, 0],
+                             motor="position", motor_position="amp*sin(0.6*t)",
+                             motor_torque=200.0, limit_lo=-0.8, limit_hi=0.8)
+    slide.name = "Trolley slide"
+    rod = s.add_body("box", position=[0.2, 0.0, 1.195], size=[0.04, 0.04, 0.5], mass=0.5)
+    ball = s.add_body("sphere", position=[0.2, 0.0, 0.865], mass=2.0)
+    ball.size[0], ball.color, rod.color = 0.08, "#E45756", "#C49A3A"
+    hook, _ = s.group([rod.id, ball.id])
+    hook.name = "Hook"
+    joint = s.add_attachment("ball", body_a=trolley.id, point_a=[0, 0, -0.05], body_b=hook.id,
+                             point_b=list(hook.to_local([0.2, 0.0, 1.45])))
+    joint.name = "Hook joint"
+
+    # --- a sprung arm between end stops, kicked by a rule
+    s.add_body("box", position=[1.6, 0.0, 0.5], size=[0.1, 0.1, 1.0], fixed=True).name = "Post"
+    s.bodies[-1].color = "#5B6670"
+    arm = s.add_body("box", position=[1.9, -0.09, 0.95], size=[0.6, 0.06, 0.06], mass=0.5)
+    arm.name, arm.color = "Arm", "#54A24B"
+    hinge = s.add_attachment("pin", body_a=s.bodies[-2].id, point_a=[0, -0.09, 0.45],
+                             body_b=arm.id, point_b=[-0.3, 0, 0], axis=[0, 1, 0],
+                             limit_lo=-60.0, limit_hi=30.0, joint_stiffness=8.0,
+                             joint_damping=0.3)
+    hinge.name = "Arm hinge"
+    kick = s.add_load("impulse", arm.id, magnitude="1.2", direction=[0, 0, 1],
+                      point=[0.3, 0, 0], fire_time=-1.0)
+    kick.name = "Kick"
+
+    # --- three balls of different bounce, and one that rolls to a stop
+    for x, e, colour in ((-0.4, 0.9, "#72B7B2"), (0.0, 0.6, "#B279A2"), (0.4, 0.3, "#FF9DA6")):
+        b = s.add_body("sphere", position=[x, 1.0, 1.2], mass=0.3)
+        b.size[0], b.restitution, b.color = 0.06, e, colour
+        b.name = f"Ball e{e:g}".replace(".", "_")
+    roller = s.add_body("sphere", position=[-1.6, 1.6, 0.1], mass=1.0)  # its own lane
+    roller.name, roller.size[0], roller.rolling_friction = "Roller", 0.1, 0.004
+    roller.color = "#4C78A8"
+    s.add_load("impulse", roller.id, magnitude="1.5", direction=[1, 0, 0],
+               fire_time=0.0).name = "Push"
+
+    # --- live controls
+    s.add_variable("parameter", name="drive", value=2.0, lo=0.0, hi=4.0, unit="rad/s")
+    s.add_variable("parameter", name="amp", value=0.6, lo=0.0, hi=0.8, unit="m")
+    s.add_variable("formula", name="swing", unit="°",
+                   formula="degrees(atan2(Hook.x - Trolley.x, Trolley.z - Hook.z))")
+    drive_var = s.variables[0]
+    s.add_rule(name="Overspeed", condition="abs(Gear_pin.speed) > 1.4", repeat=True,
+               actions=[Action("set", drive_var.id, "2")])
+    s.add_rule(name="Kick arm", condition="t > 2", actions=[Action("fire", kick.id)])
+    s.add_rule(name="Arm at stop", condition="Arm_hinge.at_limit > 0.5", repeat=True,
+               actions=[])
+    return s
+
+
 def four_bar() -> Scene:
     s = Scene()
     o2, o4 = np.array([0.0, 1.0]), np.array([1.0, 1.0])
@@ -215,7 +306,7 @@ def cart_push() -> Scene:
 def main() -> None:
     OUT.mkdir(exist_ok=True)
     for fn in (pendulums, spring_mass, cantilever, motor_crane, four_bar, cart_push,
-               controlled_crane, rope_load_test, shake_table):
+               controlled_crane, rope_load_test, shake_table, workshop):
         fn().save(OUT / f"{fn.__name__}.json")
         print("wrote", fn.__name__)
 

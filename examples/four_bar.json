@@ -23,6 +23,8 @@
       "mass": 1.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#4C78A8",
       "auto_drag": true,
       "driven": false,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "beda8955"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "cac99381"
     },
     {
       "name": "Coupler",
@@ -61,6 +68,8 @@
       "mass": 1.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#F58518",
       "auto_drag": true,
       "driven": false,
@@ -76,7 +85,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "9a648221"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "ba35daf4"
     },
     {
       "name": "Rocker",
@@ -99,6 +113,8 @@
       "mass": 1.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#54A24B",
       "auto_drag": true,
       "driven": false,
@@ -114,14 +130,19 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "6ea9738e"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "ea4aea80"
     }
   ],
   "attachments": [
     {
       "name": "Drive",
       "kind": "pin",
-      "body_a": "beda8955",
+      "body_a": "cac99381",
       "body_b": null,
       "point_a": [
         -0.15000000000000002,
@@ -149,14 +170,20 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "13ac391e"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "f989abef"
     },
     {
       "name": "Joint A",
       "kind": "pin",
-      "body_a": "beda8955",
-      "body_b": "9a648221",
+      "body_a": "cac99381",
+      "body_b": "ba35daf4",
       "point_a": [
         0.15000000000000002,
         0,
@@ -183,14 +210,20 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "1aafb8cb"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "df2b2e52"
     },
     {
       "name": "Joint B",
       "kind": "pin",
-      "body_a": "6ea9738e",
-      "body_b": "9a648221",
+      "body_a": "ea4aea80",
+      "body_b": "ba35daf4",
       "point_a": [
         0.39999999999999997,
         0,
@@ -217,13 +250,19 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "f474a28e"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "08136d94"
     },
     {
       "name": "Rocker pivot",
       "kind": "pin",
-      "body_a": "6ea9738e",
+      "body_a": "ea4aea80",
       "body_b": null,
       "point_a": [
         -0.39999999999999997,
@@ -251,8 +290,14 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "3fd0fd1d"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "780f2a2c"
     }
   ],
   "loads": [],
@@ -272,6 +317,8 @@
     "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }

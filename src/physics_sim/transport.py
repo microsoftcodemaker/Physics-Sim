@@ -83,7 +83,9 @@ class TransportBar(QFrame):
         font = QFont(self.font())
         font.setFeature(QFont.Tag("tnum"), 1)
         self.clock.setFont(font)
-        self.clock.setMinimumWidth(self.clock.fontMetrics().horizontalAdvance("t = 00000.000 s"))
+        # a fixed size: it changes every frame, and then only it is repainted
+        self.clock.setFixedSize(self.clock.fontMetrics().horizontalAdvance("t = 00000.000 s") + 4,
+                                self.clock.sizeHint().height())
         self.clock.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.clock.setToolTip("Simulated time")
         lay.addWidget(self.clock)
@@ -139,12 +141,18 @@ class TransportBar(QFrame):
         )
 
     def show_state(self, state: str, t: float, slow: bool = False) -> None:
-        label, bg, fg = STATES[state]
-        self.state.setText(label)
-        self.state.setStyleSheet(f"background: {bg}; color: {fg}; border-radius: 9px;"
-                                 " padding: 1px 8px; font-weight: 600;")
+        # this runs every frame: restyle the chip only when the state changes (a style
+        # sheet makes Qt re-polish the widget)
+        if state != getattr(self, "_shown_state", None):
+            self._shown_state = state
+            label, bg, fg = STATES[state]
+            self.state.setText(label)
+            self.state.setStyleSheet(f"background: {bg}; color: {fg}; border-radius: 9px;"
+                                     " padding: 1px 8px; font-weight: 600;")
         self.clock.setText(f"t = {t:.3f} s")
-        self.note.setText("slow" if slow else "")
+        note = "slow" if slow else ""
+        if note != self.note.text():
+            self.note.setText(note)
 
     def speed_value(self) -> float:
         text = self.speed.currentText().replace("×", "").replace("x", "").strip()

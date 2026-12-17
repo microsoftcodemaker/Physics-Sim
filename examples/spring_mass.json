@@ -23,6 +23,8 @@
       "mass": 2.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#4C78A8",
       "auto_drag": true,
       "driven": false,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "b9556aa9"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "7c2aecfe"
     }
   ],
   "attachments": [
@@ -46,7 +53,7 @@
       "name": "Spring",
       "kind": "spring",
       "body_a": null,
-      "body_b": "b9556aa9",
+      "body_b": "7c2aecfe",
       "point_a": [
         0,
         0,
@@ -73,15 +80,21 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "988054ae"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "95c84d21"
     }
   ],
   "loads": [
     {
       "name": "Shaker",
       "kind": "force",
-      "body": "b9556aa9",
+      "body": "7c2aecfe",
       "point": [
         0.0,
         0.0,
@@ -102,7 +115,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "ca296e3e"
+      "id": "d2e115ee"
     }
   ],
   "variables": [],
@@ -121,6 +134,8 @@
     "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }

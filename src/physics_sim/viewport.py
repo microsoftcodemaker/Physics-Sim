@@ -1125,7 +1125,7 @@ class Viewport(QWidget):
                 axis = axis / (np.linalg.norm(axis) or 1)
                 self._pose_slider(a, actors, np.asarray(rail, float),
                                   np.asarray(carriage, float), axis)
-                if a.id in self._stops:
+                if a.id in self._stops and a.id == self.selected:  # shown only then
                     self._pose_slider_stops(a, np.asarray(rail, float), axis)
                 if arrow is not None and r is not None:
                     arrows_to_place.append((arrow, r.point, r.force, "force"))
@@ -1137,7 +1137,7 @@ class Viewport(QWidget):
                     axis = r.axis if r is not None else np.asarray(a.axis, float)
                     axis = axis / (np.linalg.norm(axis) or 1)
                     self._pose_pin(a, actors, anchor, axis)
-                    if a.id in self._stops:
+                    if a.id in self._stops and a.id == self.selected:  # shown only then
                         self._pose_pin_stops(a, np.asarray(anchor, float), axis,
                                              r.angle if r is not None else 0.0)
                 else:

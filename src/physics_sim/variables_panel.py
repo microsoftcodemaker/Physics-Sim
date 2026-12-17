@@ -280,7 +280,10 @@ class VariablesPanel(QWidget):
             g.addWidget(edit, row, 2, 1, 3)
             now = QLabel("–")
             now.setToolTip("Its value now (while a simulation is running)")
-            now.setMinimumWidth(56)
+            # a fixed size wide enough for any value: changing its text every frame then
+            # doesn't make Qt lay the whole panel out again
+            now.setFixedSize(max(56, now.fontMetrics().horizontalAdvance("-8.888e+88") + 8),
+                             now.sizeHint().height())
             g.addWidget(now, row, 5)
             self._now[v.name] = now
 
@@ -344,7 +347,9 @@ class VariablesPanel(QWidget):
     def show_values(self, values: dict[str, float] | None) -> None:
         """Show each formula's value now, and parameters a rule has set (None: not running)."""
         for name, lab in self._now.items():
-            lab.setText("–" if values is None or name not in values else f"{values[name]:.4g}")
+            text = "–" if values is None or name not in values else f"{values[name]:.4g}"
+            if text != lab.text():
+                lab.setText(text)
         for name, (spin, slider) in self._param_widgets.items():
             if values is not None and name in values and spin.value() != values[name]:
                 v = next(v for v in self.scene.variables if v.name == name)

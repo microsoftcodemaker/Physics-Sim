@@ -23,6 +23,8 @@
       "mass": 2.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#4C78A8",
       "auto_drag": true,
       "driven": false,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "b6f8f140"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "fa70bb98"
     },
     {
       "name": "Bob",
@@ -61,6 +68,8 @@
       "mass": 1.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#F58518",
       "auto_drag": true,
       "driven": false,
@@ -76,14 +85,19 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "0d33d5ce"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "2a9148bd"
     }
   ],
   "attachments": [
     {
       "name": "Pivot",
       "kind": "pin",
-      "body_a": "b6f8f140",
+      "body_a": "fa70bb98",
       "body_b": null,
       "point_a": [
         0.5,
@@ -111,14 +125,20 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "7f928af8"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "8486d07a"
     },
     {
       "name": "Rope",
       "kind": "rope",
       "body_a": null,
-      "body_b": "0d33d5ce",
+      "body_b": "2a9148bd",
       "point_a": [
         0.8,
         0,
@@ -145,15 +165,21 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "f09f6147"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "1415e53b"
     }
   ],
   "loads": [
     {
       "name": "Kick",
       "kind": "impulse",
-      "body": "b6f8f140",
+      "body": "fa70bb98",
       "point": [
         -0.5,
         0,
@@ -174,12 +200,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "9d619889"
+      "id": "2b1970fc"
     },
     {
       "name": "Push",
       "kind": "impulse",
-      "body": "0d33d5ce",
+      "body": "2a9148bd",
       "point": [
         0.0,
         0.0,
@@ -200,7 +226,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "1ec67935"
+      "id": "600a98b6"
     }
   ],
   "variables": [],
@@ -219,6 +245,8 @@
     "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }

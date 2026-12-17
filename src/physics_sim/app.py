@@ -54,6 +54,14 @@ from physics_sim.viewport import Viewport
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
 FPS = 60
+# While running, each tick simulates the wall time since the last one (in the same small
+# physics steps), so a heavy scene draws fewer frames but keeps to real time. One tick
+# makes up at most this much: past it the computer can't keep up, and it shows "slow".
+MAX_CATCH_UP = 0.1  # s
+# While running, the text panels (readout, clock, variables, rules) refresh this often:
+# each change makes Qt recompose the window around the 3D view, and nobody reads numbers
+# changing 60 times a second. The 3D view still draws every frame.
+PANEL_INTERVAL = 0.1  # s
 
 
 class MainWindow(QMainWindow):
@@ -68,6 +76,7 @@ class MainWindow(QMainWindow):
         self.sim: Simulation | None = None
         self.recorder: Recorder | None = None
         self.running = False
+        self._clock, self._owed, self._slow_until = 0.0, 0.0, 0.0
         self._undo: list[dict] = []
         self._redo: list[dict] = []
         self._snapshot = self.scene.to_dict()
@@ -683,6 +692,8 @@ class MainWindow(QMainWindow):
     def _set_running(self, running: bool, slow: bool = False) -> None:
         """Keep the Run/Pause button, the state chip and the clock in step."""
         self.running = running
+        self._clock, self._owed, self._slow_until = time.perf_counter(), 0.0, 0.0
+        self._panels_at = 0.0
         self.run_action.setText("Pause" if running else "Run")
         self.run_action.setIcon(tool_icon("pause" if running else "play"))
         self.transport.set_running(running)
@@ -695,6 +706,7 @@ class MainWindow(QMainWindow):
     def toggle_run(self) -> None:
         if self.running:
             self._set_running(False)
+            self._refresh_panels()  # they may be up to PANEL_INTERVAL behind
         elif self._start():
             self._set_running(True)
 
@@ -727,12 +739,30 @@ class MainWindow(QMainWindow):
 
     def _tick(self) -> None:
         if self.running:
-            self._advance()
+            self._advance(realtime=True)
 
-    def _advance(self) -> None:
+    def _advance(self, realtime: bool = False) -> None:
+        """Simulate one frame and show it. Running (realtime): as much simulated time as
+        wall time has passed since the last frame, at the chosen speed. Otherwise (Step,
+        scripts): exactly one 60th of a second."""
         sim = self.sim
-        steps = max(1, round(self.transport.speed_value() / FPS / sim.model.opt.timestep))
-        start = time.perf_counter()
+        dt = sim.model.opt.timestep
+        speed = self.transport.speed_value()
+        slow = False
+        if realtime:
+            now = time.perf_counter()
+            wall = now - self._clock
+            self._clock = now
+            if wall > MAX_CATCH_UP:
+                self._slow_until = now + 0.5  # keep the note up long enough to read
+            slow = now < self._slow_until
+            self._owed += min(wall, MAX_CATCH_UP) * speed
+            steps = int(self._owed / dt + 1e-9)
+            if steps == 0:
+                return  # ticked early: nothing to simulate yet
+            self._owed -= steps * dt
+        else:
+            steps = max(1, round(speed / FPS / dt))
         try:
             sim.step(steps)
         except Exception as exc:  # noqa: BLE001 - e.g. a load expression failing at some t
@@ -748,15 +778,11 @@ class MainWindow(QMainWindow):
         self.recorder.add(sim.sample())
         self.viewport.update_poses(render=True)
         self._tick_count += 1
-        if self._tick_count % 6 == 0 or not self.running:
-            self.plots.update_data(self.recorder)
-        self._update_readout()
-        slow = (time.perf_counter() - start) * FPS > 1
-        self.transport.show_state("running" if self.running else "paused", sim.time,
-                                  slow and self.running)
-        self.props.set_time(sim.time)
-        self.variables.show_values(sim.variables())
-        self.rules.show_state(sim)
+        now = time.perf_counter()
+        if (not realtime or not self.running or sim.pause_requested
+                or now - self._panels_at >= PANEL_INTERVAL):
+            self._panels_at = now
+            self._refresh_panels(slow)
         if len(sim.events) != self._events_shown:
             self._events_shown = len(sim.events)
             self.plots.set_events(sim.events)
@@ -766,6 +792,17 @@ class MainWindow(QMainWindow):
             self._set_running(False)
             t, name, _ = next(e for e in reversed(sim.events) if "paused" in e[2])
             self.statusBar().showMessage(f"Paused by {name} at t = {t:.3f} s")
+
+    def _refresh_panels(self, slow: bool = False) -> None:
+        """Bring the plots, readout, clock, variables and rules up to the simulation."""
+        sim = self.sim
+        self.plots.update_data(self.recorder)
+        self._update_readout()
+        self.transport.show_state("running" if self.running else "paused", sim.time,
+                                  slow and self.running)
+        self.props.set_time(sim.time)
+        self.variables.show_values(sim.variables())
+        self.rules.show_state(sim)
 
     def _update_readout(self) -> None:
         sim, item = self.sim, self.scene.item(self.selected) if self.selected else None

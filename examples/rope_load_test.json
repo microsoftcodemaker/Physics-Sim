@@ -23,6 +23,8 @@
       "mass": 1.0,
       "fixed": true,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#9AA3AD",
       "auto_drag": true,
       "driven": false,
@@ -38,7 +40,12 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "35f64b8b"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "dd89f5f9"
     },
     {
       "name": "Weight",
@@ -61,6 +68,8 @@
       "mass": 5.0,
       "fixed": false,
       "friction": 0.8,
+      "restitution": 0.0,
+      "rolling_friction": 0.0,
       "color": "#F58518",
       "auto_drag": true,
       "driven": false,
@@ -76,15 +85,20 @@
       ],
       "drive_rotation": true,
       "drag_coefficient": 1.0,
-      "id": "57940e09"
+      "parts": [],
+      "mesh_vertices": [],
+      "mesh_faces": [],
+      "mesh_pieces": [],
+      "mesh_source": "",
+      "id": "2cc305c3"
     }
   ],
   "attachments": [
     {
       "name": "Test rope",
       "kind": "rope",
-      "body_a": "35f64b8b",
-      "body_b": "57940e09",
+      "body_a": "dd89f5f9",
+      "body_b": "2cc305c3",
       "point_a": [
         0,
         0,
@@ -111,15 +125,21 @@
       "motor_angle": 0.0,
       "servo_stiffness": 50.0,
       "servo_damping": 5.0,
+      "motor_position": 0.0,
       "motor_on": true,
-      "id": "fa691f8a"
+      "limit_lo": null,
+      "limit_hi": null,
+      "joint_stiffness": 0.0,
+      "joint_rest": 0.0,
+      "joint_damping": 0.0,
+      "id": "883dd600"
     }
   ],
   "loads": [
     {
       "name": "Pull",
       "kind": "force",
-      "body": "57940e09",
+      "body": "2cc305c3",
       "point": [
         0.0,
         0.0,
@@ -140,7 +160,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "5b27f606"
+      "id": "40f97635"
     }
   ],
   "variables": [
@@ -152,7 +172,7 @@
       "unit": "N",
       "lo": 50.0,
       "hi": 400.0,
-      "id": "007ea61c"
+      "id": "da61977a"
     }
   ],
   "rules": [
@@ -162,12 +182,12 @@
       "actions": [
         {
           "kind": "break",
-          "target": "fa691f8a",
+          "target": "883dd600",
           "value": "0"
         },
         {
           "kind": "off",
-          "target": "5b27f606",
+          "target": "40f97635",
           "value": "0"
         },
         {
@@ -178,7 +198,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "f8edf29c"
+      "id": "df9cac60"
     }
   ],
   "settings": {
@@ -195,6 +215,8 @@
     "ground_size": 10.0,
     "ground_friction": 0.8,
     "grid": 0.1,
-    "arrow_scale": 0.0
-  }
+    "arrow_scale": 0.0,
+    "pair_friction": []
+  },
+  "couplings": []
 }
