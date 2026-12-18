@@ -1608,43 +1608,59 @@ class Simulation:
 
     def channels(self) -> list[tuple[str, str]]:
         """(name, unit) of every recorded quantity, in the order of :meth:`sample`."""
-        out = [("t", "s")]
-        body_units = (("x", "m"), ("y", "m"), ("z", "m"), ("vx", "m/s"), ("vy", "m/s"),
-                      ("vz", "m/s"), ("speed", "m/s"), ("wx", "rad/s"), ("wy", "rad/s"),
-                      ("wz", "rad/s"), ("drag", "N"))
+        return [(name, unit) for name, unit, _, _ in self._channel_table()]
+
+    def channel_groups(self) -> list[tuple[str, str]]:
+        """(owner, section) of every channel, for sorting them in the Plots panel: the
+        owner is a body, attachment, coupling or load name (or "Variables"), the section
+        is e.g. "Position" or "" for a channel that sits directly under its owner."""
+        return [(owner, section) for _, _, owner, section in self._channel_table()]
+
+    def _channel_table(self) -> list[tuple[str, str, str, str]]:
+        """(name, unit, owner, section) of every channel, in the order of :meth:`sample`."""
+        out = [("t", "s", "", "")]
+
+        def add(owner: str, section: str, *pairs: tuple[str, str]) -> None:
+            out.extend((f"{owner} {k}", u, owner, section) for k, u in pairs)
+
         for b in self._moving:
-            out += [(f"{b.name} {k}", u) for k, u in body_units]
+            n = b.name
+            add(n, "Position", ("x", "m"), ("y", "m"), ("z", "m"))
+            add(n, "Rotation", ("rx", "°"), ("ry", "°"), ("rz", "°"))
+            add(n, "Velocity", ("vx", "m/s"), ("vy", "m/s"), ("vz", "m/s"), ("speed", "m/s"))
+            add(n, "Angular velocity", ("wx", "rad/s"), ("wy", "rad/s"), ("wz", "rad/s"))
+            add(n, "Forces", ("drag", "N"))
             if has_mass_formula(b):
-                out.append((f"{b.name} mass", "kg"))
+                add(n, "Mass", ("mass", "kg"))
             if is_driven(b):
-                out += [(f"{b.name} drive |F|", "N"), (f"{b.name} drive |M|", "N·m")]
+                add(n, "Forces", ("drive |F|", "N"), ("drive |M|", "N·m"))
         for c in self._constraints:
             a = c.attachment
+            n = a.name
             if a.kind in ("pin", "weld", "slider", "ball"):
-                out += [(f"{a.name} {k}", "N") for k in ("Fx", "Fy", "Fz", "|F|")]
-                out.append((f"{a.name} |M|", "N·m"))
+                add(n, "Forces", *((k, "N") for k in ("Fx", "Fy", "Fz", "|F|")), ("|M|", "N·m"))
                 if a.kind == "pin":
-                    out.append((f"{a.name} angle", "°"))
+                    add(n, "Motion", ("angle", "°"))
                 if a.limited():
-                    out.append((f"{a.name} stop", "N" if a.kind == "slider" else "N·m"))
+                    add(n, "Forces", ("stop", "N" if a.kind == "slider" else "N·m"))
                 if a.sprung():
-                    out.append((f"{a.name} spring", "N" if a.kind == "slider" else "N·m"))
+                    add(n, "Forces", ("spring", "N" if a.kind == "slider" else "N·m"))
                 if a.kind == "slider":
-                    out.append((f"{a.name} position", "m"))
+                    add(n, "Motion", ("position", "m"))
                     if a.motor != "none":
-                        out += [(f"{a.name} motor force", "N"),
-                                (f"{a.name} motor speed", "m/s")]
+                        add(n, "Motor", ("motor force", "N"), ("motor speed", "m/s"))
                 if a.motor != "none" and a.kind == "pin":
-                    out += [(f"{a.name} motor torque", "N·m"), (f"{a.name} motor speed", "rad/s")]
+                    add(n, "Motor", ("motor torque", "N·m"), ("motor speed", "rad/s"))
             else:
-                out += [(f"{a.name} tension", "N"), (f"{a.name} length", "m")]
+                add(n, "", ("tension", "N"), ("length", "m"))
         for cp, _ in self._couplings:
             for side, jid in (("A", cp.joint_a), ("B", cp.joint_b)):
                 unit = "N" if self.scene.item(jid).kind == "slider" else "N·m"
-                out.append((f"{cp.name} load on {side}", unit))
+                add(cp.name, "", (f"load on {side}", unit))
         units = {"force": "N", "torque": "N·m", "impulse": "N·s"}
-        out += [(f"{ld.name} value", units[ld.kind]) for ld, _ in self._loads]
-        out += [(v.name, v.unit) for v in self.scene.variables]
+        for ld, _ in self._loads:
+            add(ld.name, "", ("value", units[ld.kind]))
+        out += [(v.name, v.unit, "Variables", "") for v in self.scene.variables]
         return out
 
     def channel_names(self) -> list[str]:
@@ -1656,10 +1672,10 @@ class Simulation:
     def sample(self) -> list[float]:
         row = [self.time]
         for b in self._moving:
-            pos, _ = self.body_pose(b.id)
+            pos, rot = self.body_pose(b.id)
             vel = self._velocity(b.id)
-            row += [*pos, *vel[3:], float(np.linalg.norm(vel[3:])), *vel[:3],
-                    self.air_drag(b.id)[0]]
+            row += [*pos, *matrix_to_euler_xyz(rot), *vel[3:], float(np.linalg.norm(vel[3:])),
+                    *vel[:3], self.air_drag(b.id)[0]]
             if has_mass_formula(b):
                 row.append(self._mass_now[b.id])
             if is_driven(b):

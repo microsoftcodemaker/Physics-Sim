@@ -60,6 +60,50 @@ python -m physics_sim                       # empty scene
 python -m physics_sim examples\four_bar.json # or open one directly
 ```
 
+## Standalone Windows app
+
+`scripts\build_exe.py` packages the app with PyInstaller so it runs without Python:
+
+```powershell
+pip install -e ".[package]"          # PyInstaller, once
+python scripts\build_exe.py          # dist\Physics Sim\Physics Sim.exe
+python scripts\build_exe.py --zip    # also dist\Physics-Sim-<version>-win64.zip to share
+```
+
+It builds a folder, `dist\Physics Sim\`: `Physics Sim.exe` and an `_internal\` folder holding
+Python, Qt, VTK, MuJoCo (its DLL and plugins) and the examples. Copy or zip the whole folder;
+the exe alone won't start. A folder rather than one self-extracting exe starts in a few
+seconds instead of unpacking ~500 MB each time, and it is what MSIX packaging wraps. The exe
+gets the app logo as its icon and the version from `pyproject.toml` (as four numbers,
+`0.1.0.0`). The build recipe is `packaging\physics_sim.spec`.
+
+After building, the script starts the new exe from an unrelated folder with no Python on the
+PATH, opens the workshop demo, runs it for 30 frames, saves `dist\smoke_test.png` and checks
+the exe reports back (`--no-test` skips this; `--test-only` checks the last build again). The app does that only when the environment
+variable `PHYSICS_SIM_SMOKE_TEST` names a report file.
+
+An installed copy can't write next to its exe, so MuJoCo's warnings (`MUJOCO_LOG.TXT` in the
+current folder when run from Python before) go to `%LOCALAPPDATA%\Physics Sim\mujoco_log.txt`.
+The app writes nothing else of its own: scenes and CSVs go wherever you save them.
+
+**Towards MSIX / the Microsoft Store (Visual Studio).** Add a *Windows Application Packaging
+Project* to a solution, include the whole `dist\Physics Sim\` folder in it (Content, Copy if
+newer), and set `Physics Sim.exe` as the entry point (Package.appxmanifest: Executable
+`Physics Sim\Physics Sim.exe`, EntryPoint `Windows.FullTrustApplication`, capability
+`runFullTrust`). Generate the tile and Store logos with the manifest's Visual Assets → Asset
+Generator from `dist\Physics-Sim-logo-1024.png`. Then Publish → Create App Packages
+associates it with the app name reserved in Partner Center, which signs the Store upload. The
+packaged app needs OpenGL 3.2 (VTK), so it runs on real or virtual GPUs but not in a bare
+Windows Sandbox without graphics drivers.
+
+**Licences.** The build copies the licence files of every package in the bundle (found from
+PyInstaller's module list), and Python's, into `dist\Physics Sim\licenses\`, with
+`THIRD_PARTY_NOTICES.txt` listing each package, its version and licence. PySide6 (Qt) is
+LGPL-3.0: it ships as separate DLLs in `_internal\`, which the LGPL allows, but its wheels carry
+only a "Qt-Commercial" reference file, not the LGPL text. Before a Store release, put
+`LGPL-3.0.txt` and `GPL-3.0.txt` (from gnu.org/licenses) in `packaging\licenses\`: the build
+copies that folder into `licenses\extra\`, and an About-box line pointing there would finish it.
+
 ## Using it
 
 | To | Do |
@@ -94,10 +138,10 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | See what a body can still do | Select it: **Can move** counts the independent ways it can move (out of 6) and names what holds or drives it. Speed and angle motor modes are greyed out on a pin whose turn something else already decides, and a scene with a drive that fights an attachment won't run; the message names the culprit. Torque mode, forces, springs and ropes are pushes, so they are always allowed. |
 | Ground | Scene settings (click empty space): on or off, its size (a square centred on the origin; bodies past the edge fall off) and its friction. |
 | Air drag | On by default: each body gets ½ ρ Cd A v², worked out every step from the direction it is moving. A is the body's silhouette seen along that direction, so only the faces meeting the flow count, each by how squarely it meets it; Cd blends those faces' coefficients by the area each contributes. Untick **Calculate from shape** on a body to type your own Cd. Air density is in the scene settings (0 for a vacuum). |
-| Read results | Select an item while running to see its forces; tick quantities in Plots (units in brackets; the y axis shows the unit when every curve shares one); **Ctrl+E** exports CSV with units in the column headers |
+| Read results | Select an item while running to see its forces; tick quantities in Plots (units in brackets; the y axis shows the unit when every curve shares one); **Ctrl+E** exports CSV with units in the column headers. Plots sorts the quantities into drop-downs: one per body, joint, coupling or load (and **Variables**), each body split into **Position**, **Rotation** (rx, ry, rz in °), **Velocity**, **Angular velocity**, **Forces** and **Mass**, a joint into **Forces**, **Motion** and **Motor**. A closed drop-down says how many of its quantities are plotted; ones you open stay open between runs. Typing in the filter opens every drop-down holding a match (it searches section names too, so `rotation` lists every angle). |
 | Undo, delete, duplicate | **Ctrl+Z / Ctrl+Y**, **Delete**, **Ctrl+D** |
 | Move the view | **Left-drag** on empty space orbits; **right-drag** (or middle-drag) pans, with the scene following the cursor; the **wheel** zooms. A right click without dragging does nothing. |
-| Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. |
+| Look along an axis | Click **X**, **Y** or **Z** on the axes in the corner (the plain dots are −X, −Y, −Z); the bodies are re-centred. Drag the axes to orbit. **Home** resets the view. **F** (View → Centre on selection) centres the view on the selected item and fits it, keeping the direction you look from; with nothing selected it fits every body. |
 | Look from underneath | Orbit below the ground: it turns see-through (the grid fades) and clicks reach the bodies above |
 
 **Formulas** use `t` (s), `dt` (the time step), math functions, variables, readings
@@ -185,6 +229,7 @@ ruff check src tests scripts
 python scripts\check_ui_clipping.py  # opens the app at 3 window sizes; fails on any clipped text
 python scripts\check_interaction.py  # clicks and drags in the real window: tools, handles, CSV import, panning
 python scripts\make_examples.py      # regenerate examples\*.json
+python scripts\build_exe.py          # the standalone app (see below); also starts and checks it
 ```
 
 `tests\test_examples.py` loads every scene in `examples\` and runs it for a second, so
@@ -219,7 +264,9 @@ turns, position-only drives, conflicts with welds and pins, no fight with the gr
 that follow formulas (a body gaining mass under a steady push reaching (F/k)·ln(1 + kt/m₀),
 a spring's sag m·g/k following a parameter a rule doubles, spin-up at τ/I as I scales with the
 mass, a pendulum staying on its pin as its bar grows tenfold, the reading, plot channel and
-saving, a mass reaching 0 stopping the run); simple and
+saving, a mass reaching 0 stopping the run); recorded channels (each in its owner's
+drop-down section, the rotation channels reading back a placed body's angles and a body
+spun at 1 rad/s reaching 28.648° after 0.5 s); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
 
@@ -256,6 +303,9 @@ keeps that inside the frame without changing any result:
 - A mass that follows a formula costs nothing in a step where it doesn't change; when it
   changes every step, MuJoCo's constants are worked out again each step (about 0.08 ms on
   the workshop).
+- Each recorded frame also stores every body's rotation angles (rx, ry, rz) for the Plots
+  panel: about 4 µs a body, once a frame, not every step (0.04 ms a frame on the workshop,
+  measured against the version before).
 
 Measured on the four-bar example after a minute's run with three curves plotted: 16.8 ms a
 frame with spikes to 36 ms before, 9.3 ms (worst 11.9 ms) after.
@@ -286,7 +336,6 @@ what the tests allow, with the error measured when they were written in brackets
 - Snapping to other bodies' faces; local-axis move and rotate handles (they use world axes).
 - Air drag acts at each body's centre, with no aerodynamic moment and no spin drag (use
   angular damping), and no wind.
-- Restitution (bounciness) and per-pair friction.
 - Motors are controllers applied as an external torque; a very high gain or servo stiffness
   on a light body can go unstable (the app stops and says so).
 - The drive check is made at the starting pose; a mechanism that locks up later (a rope

@@ -316,15 +316,19 @@ def time_loads() -> None:
           and abs(win.props._time_line.value() - t) < 1e-9,
           "the preview marks the simulation time")
     plots = win.plots
-    items = {plots.list.item(i).text(): plots.list.item(i) for i in range(plots.list.count())}
-    for label in ("Box1 x [m]", "Box1 vx [m/s]"):
+    items = plots.channel_items()
+    for label in ("Box1 x [m]", "Box1 vx [m/s]", "Box1 rz [°]"):
         check(label in items, f"plot list shows units: {label}")
-    items["Box1 x [m]"].setCheckState(Qt.CheckState.Checked)
+    plot_tree(plots, items)
+    items = plots.channel_items()  # plot_tree rebuilt the list
+    items["Box1 x [m]"].setCheckState(0, Qt.CheckState.Checked)
     check(plots.plot.getAxis("left").labelText == "m", "one unit: the y axis says m")
-    items["Box1 vx [m/s]"].setCheckState(Qt.CheckState.Checked)
+    items["Box1 vx [m/s]"].setCheckState(0, Qt.CheckState.Checked)
     check("mixed" in plots.plot.getAxis("left").labelText, "two units: the y axis points "
           "to the legend")
-    items["Box1 x [m]"].setCheckState(Qt.CheckState.Unchecked)
+    top = items["Box1 x [m]"].parent().parent()
+    check(top.text(0) == "Box1  (2 plotted)", f"a closed drop-down counts its plots: {top.text(0)}")
+    items["Box1 x [m]"].setCheckState(0, Qt.CheckState.Unchecked)
     win._advance()
     check(plots.plot.getAxis("left").labelText == "m/s", "back to one unit: m/s")
     check(bar.run_button.text() == "Pause" and not bar.run_button.icon().isNull(),
@@ -343,6 +347,32 @@ def time_loads() -> None:
     win.reset_sim()
     check(bar.state.text() == "Editing" and bar.clock.text() == "t = 0.000 s",
           "reset goes back to Editing at t = 0")
+
+
+def plot_tree(plots, items) -> None:
+    """The plot channels sit in drop-downs: body, then Position, Rotation, Velocity…"""
+    tree = plots.tree
+    tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+    box = next((t for t in tops if t.text(0) == "Box1"), None)
+    check(box is not None and not box.isExpanded(), "each body is a closed drop-down")
+    sections = [box.child(i).text(0) for i in range(box.childCount())] if box else []
+    check(sections[:5] == ["Position", "Rotation", "Velocity", "Angular velocity", "Forces"],
+          f"a body's channels are split into sections: {sections}")
+    x = items["Box1 x [m]"]
+    check(x.text(0) == "x [m]" and x.parent().text(0) == "Position",
+          "a channel shows its short name under its section")
+    plots.filter.setText("rotation")
+    shown = [label for label, it in items.items() if not it.isHidden()]
+    check(shown == ["Box1 rx [°]", "Box1 ry [°]", "Box1 rz [°]"] and box.isExpanded()
+          and x.parent().isHidden(), f"filtering by a section opens it: {shown}")
+    shot("plot_tree")
+    plots.filter.setText("")
+    check(not box.isExpanded() and not x.isHidden(), "clearing the filter closes it again")
+    box.setExpanded(True)
+    plots.set_channels(win.recorder.names, win.recorder.units, win.sim.channel_groups())
+    box = plots.channel_items()["Box1 x [m]"].parent().parent()
+    check(box.isExpanded(), "an opened drop-down stays open when the list is rebuilt")
+    box.setExpanded(False)
 
 
 def variables() -> None:
@@ -386,7 +416,7 @@ def variables() -> None:
     # the hanging load swings and tugs the arm a few degrees either way: real crane sway
     check(abs(win.sim.readouts()[slew.id].angle) < 6, "dragging the slider turns it back to 0°")
     check(panel._now["slew_error"].text() not in ("", "–"), "formula values show live")
-    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
+    names = win.plots.channel_items()
     check("slew_error [°]" in names and "Slew motor angle [°]" in names,
           "variables and pin angles can be plotted")
     shot("variables_running")
@@ -449,7 +479,7 @@ def paths() -> None:
     check(not win.running and 1.5 < win.sim.time < 4, f"the tower toppled and the rule paused "
           f"the run at t = {win.sim.time:.2f} s")
     check("path F" in win.props.readout.text(), "the readout gives the force the path needs")
-    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
+    names = list(win.plots.channel_items())
     check("Table drive |F| [N]" in names, "the path force can be plotted")
     shot("shake_table")
     win.reset_sim()
@@ -523,6 +553,28 @@ def view_controls() -> None:
     after = np.linalg.norm(np.array(cam.position) - np.array(cam.focal_point))
     check(after < before * 0.99, f"the wheel still zooms ({before:.2f} m -> {after:.2f} m)")
     shot("right_pan")
+
+    # F centres the view on the selection and fits it, keeping the view direction
+    win.add_body("sphere")
+    far = win.scene.bodies[-1]
+    far.position = [4.0, 3.0, 0.5]
+    win._commit()
+    win.select(far.id)
+    view_dir = np.array(cam.GetDirectionOfProjection())
+    QTest.keyClick(win, Qt.Key.Key_F)
+    QTest.qWait(600)  # the camera eases there
+    check(np.allclose(cam.focal_point, far.position, atol=1e-6)
+          and np.allclose(cam.GetDirectionOfProjection(), view_dir, atol=1e-6),
+          f"F centres the view on the selected sphere: focal {np.round(cam.focal_point, 3)}")
+    shown = display(far.position)
+    size = vp.plotter.ren_win.GetSize()
+    check(abs(shown[0] - size[0] / 2) < 2 and abs(shown[1] - size[1] / 2) < 2,
+          "the sphere sits in the middle of the view")
+    win.select("")
+    QTest.keyClick(win, Qt.Key.Key_F)
+    QTest.qWait(600)
+    lo = np.array([display(p) for p in ([0, 0, 0.25], far.position)])
+    check(np.all((lo > 0) & (lo < size)), "with nothing selected F fits every body")
 
 
 def welds() -> None:
@@ -863,8 +915,7 @@ def masses() -> None:
     sag = 1 - win.sim.body_pose(box.id)[0][2]
     check(abs(win.sim.mass(box.id) - 8.0) < 1e-9 and abs(sag - 8 * 9.81 / 500) < 0.01,
           f"moving the slider makes it heavier: it sags {sag * 1000:.0f} mm (157 expected)")
-    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
-    check("Box1 mass [kg]" in names, "its mass can be plotted")
+    check("Box1 mass [kg]" in win.plots.channel_items(), "its mass can be plotted")
     shot("mass_formula")
     win.reset_sim()
 

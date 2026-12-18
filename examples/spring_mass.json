@@ -46,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "191aee84"
+      "id": "c24f89f1"
     }
   ],
   "attachments": [
@@ -54,7 +54,7 @@
       "name": "Spring",
       "kind": "spring",
       "body_a": null,
-      "body_b": "191aee84",
+      "body_b": "c24f89f1",
       "point_a": [
         0,
         0,
@@ -88,14 +88,14 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "3da2a1fb"
+      "id": "fccb5f9b"
     }
   ],
   "loads": [
     {
       "name": "Shaker",
       "kind": "force",
-      "body": "191aee84",
+      "body": "c24f89f1",
       "point": [
         0.0,
         0.0,
@@ -116,7 +116,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "16fa9cd9"
+      "id": "ab122267"
     }
   ],
   "variables": [],

@@ -46,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "0c96a338"
+      "id": "9c6f79b2"
     }
   ],
   "attachments": [],
@@ -54,7 +54,7 @@
     {
       "name": "Hand push",
       "kind": "force",
-      "body": "0c96a338",
+      "body": "9c6f79b2",
       "point": [
         -0.3,
         0,
@@ -880,12 +880,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "0f94b49c"
+      "id": "2a1b6fce"
     },
     {
       "name": "Side bump",
       "kind": "force",
-      "body": "0c96a338",
+      "body": "9c6f79b2",
       "point": [
         0.0,
         0.0,
@@ -906,7 +906,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "140412d1"
+      "id": "e6b80685"
     }
   ],
   "variables": [],

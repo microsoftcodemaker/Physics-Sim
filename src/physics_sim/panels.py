@@ -17,8 +17,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QListWidget,
-    QListWidgetItem,
     QMenu,
     QPushButton,
     QScrollArea,
@@ -1325,6 +1323,12 @@ class PropertyEditor(QWidget):
 # --------------------------------------------------------------------- plotting
 
 
+# data roles of the Plots panel's tree items
+_GROUP_KEY = Qt.ItemDataRole.UserRole + 1  # a drop-down's key ("owner" or "owner\nsection")
+_GROUP_LABEL = Qt.ItemDataRole.UserRole + 2  # its name, without the plotted count
+_SEARCH = Qt.ItemDataRole.UserRole + 3  # a channel's text the filter searches
+
+
 class PlotPanel(QWidget):
     PALETTE = ("#1F77B4", "#FF7F0E", "#2CA02C", "#D62728", "#9467BD", "#8C564B", "#E377C2",
                "#17BECF")
@@ -1342,10 +1346,16 @@ class PlotPanel(QWidget):
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Filter quantities…")
         self.filter.textChanged.connect(self._filter)
-        self.list = QListWidget()
-        self.list.itemChanged.connect(lambda _: self._sync_curves())
+        # channels sorted into drop-downs: owner (a body, joint, load…), then a section
+        # (Position, Rotation, Velocity…), then the ticks themselves
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.itemChanged.connect(self._item_changed)
+        self.tree.itemExpanded.connect(lambda it: self._remember(it, True))
+        self.tree.itemCollapsed.connect(lambda it: self._remember(it, False))
         llay.addWidget(self.filter)
-        llay.addWidget(self.list)
+        llay.addWidget(self.tree)
         split.addWidget(left)
 
         pal = self.palette()
@@ -1366,6 +1376,9 @@ class PlotPanel(QWidget):
         self._curves: dict[str, pg.PlotDataItem] = {}
         self._checked: set[str] = set()
         self._units: dict[str, str] = {}
+        self._leaves: dict[str, QTreeWidgetItem] = {}  # channel name -> its tick
+        self._groups: list[QTreeWidgetItem] = []  # drop-downs, each before its children
+        self._expanded: set[str] = set()  # drop-downs the user opened, kept between runs
         self._recorder = None
         self._event_lines: list[pg.InfiniteLine] = []
 
@@ -1385,42 +1398,113 @@ class PlotPanel(QWidget):
             self.plot.addItem(line, ignoreBounds=True)
             self._event_lines.append(line)
 
-    def set_channels(self, names: list[str], units: list[str] | None = None) -> None:
+    def set_channels(self, names: list[str], units: list[str] | None = None,
+                     groups: list[tuple[str, str]] | None = None) -> None:
+        """List the channels to tick. ``groups`` gives each one's (owner, section), as
+        :meth:`Simulation.channel_groups` does; without it the list is flat."""
         units = units or [""] * len(names)
+        groups = groups or [("", "")] * len(names)
         self._units = dict(zip(names, units, strict=True))
-        keep = {self._name(i) for i in self._iter_items()
-                if i.checkState() == Qt.CheckState.Checked}
-        keep |= self._checked
-        self.list.blockSignals(True)
-        self.list.clear()
-        for n in names[1:]:  # skip t
-            it = QListWidgetItem(self._label(n))
-            it.setData(Qt.ItemDataRole.UserRole, n)
+        keep = self._checked | {n for n, it in self._leaves.items()
+                                if it.checkState(0) == Qt.CheckState.Checked}
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self._leaves, self._groups = {}, []
+        nodes: dict[str, QTreeWidgetItem] = {}
+
+        def group(key: str, label: str, parent: QTreeWidgetItem | None) -> QTreeWidgetItem:
+            if key not in nodes:
+                it = QTreeWidgetItem([label])
+                it.setData(0, _GROUP_KEY, key)
+                it.setData(0, _GROUP_LABEL, label)
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+                if parent is None:
+                    self.tree.addTopLevelItem(it)
+                else:
+                    parent.addChild(it)
+                nodes[key] = it
+                self._groups.append(it)
+            return nodes[key]
+
+        for n, (owner, section) in zip(names[1:], groups[1:], strict=True):  # skip t
+            parent = None
+            if owner:
+                parent = group(owner, owner, None)
+                if section:
+                    parent = group(f"{owner}\n{section}", section, parent)
+            short = n[len(owner) + 1:] if owner and n.startswith(owner + " ") else n
+            it = QTreeWidgetItem([self._label(n, short)])
+            it.setData(0, Qt.ItemDataRole.UserRole, n)
+            it.setData(0, _SEARCH, f"{self._label(n)} {owner} {section}".lower())
+            it.setToolTip(0, self._label(n))
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            it.setCheckState(Qt.CheckState.Checked if n in keep else Qt.CheckState.Unchecked)
-            self.list.addItem(it)
-        self.list.blockSignals(False)
+            it.setCheckState(0, Qt.CheckState.Checked if n in keep else Qt.CheckState.Unchecked)
+            if parent is None:
+                self.tree.addTopLevelItem(it)
+            else:
+                parent.addChild(it)
+            self._leaves[n] = it
+        self.tree.blockSignals(False)
         self._filter(self.filter.text())
         self._sync_curves()
 
-    def _label(self, name: str) -> str:
+    def channel_items(self) -> dict[str, QTreeWidgetItem]:
+        """Each channel's tick, by its full label such as "Box1 x [m]"."""
+        return {self._label(n): it for n, it in self._leaves.items()}
+
+    def _label(self, name: str, shown: str | None = None) -> str:
         unit = self._units.get(name, "")
-        return f"{name} [{unit}]" if unit else name
+        shown = name if shown is None else shown
+        return f"{shown} [{unit}]" if unit else shown
+
+    def _item_changed(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item.data(0, Qt.ItemDataRole.UserRole) is not None:
+            self._sync_curves()
+
+    def _remember(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        key = item.data(0, _GROUP_KEY)
+        if key is not None:
+            (self._expanded.add if expanded else self._expanded.discard)(key)
 
     @staticmethod
-    def _name(item: QListWidgetItem) -> str:
-        return item.data(Qt.ItemDataRole.UserRole) or item.text()
-
-    def _iter_items(self):
-        return (self.list.item(i) for i in range(self.list.count()))
+    def _ticked_under(group: QTreeWidgetItem) -> int:
+        count = 0
+        for i in range(group.childCount()):
+            child = group.child(i)
+            if child.data(0, _GROUP_KEY) is not None:
+                count += PlotPanel._ticked_under(child)
+            elif child.checkState(0) == Qt.CheckState.Checked:
+                count += 1
+        return count
 
     def _filter(self, text: str) -> None:
-        for it in self._iter_items():
-            it.setHidden(text.lower() not in it.text().lower())
+        """Show the channels whose name, owner or section contains ``text``, opening
+        every drop-down that holds one; an empty filter restores the user's drop-downs."""
+        text = text.lower().strip()
+        self.tree.blockSignals(True)  # opening drop-downs here isn't the user's choice
+        for it in self._leaves.values():
+            it.setHidden(bool(text) and text not in it.data(0, _SEARCH))
+        for g in reversed(self._groups):  # sections before their owner
+            shown = any(not g.child(i).isHidden() for i in range(g.childCount()))
+            g.setHidden(not shown)
+            g.setExpanded(shown if text else (g.data(0, _GROUP_KEY) in self._expanded
+                                               or self._ticked_under(g) > 0))
+        self.tree.blockSignals(False)
+
+    def _show_counts(self) -> None:
+        """Say on each drop-down how many of its channels are plotted, so a closed one
+        still shows what it holds."""
+        self.tree.blockSignals(True)
+        for g in self._groups:
+            ticked = self._ticked_under(g)
+            label = g.data(0, _GROUP_LABEL)
+            g.setText(0, f"{label}  ({ticked} plotted)" if ticked else label)
+        self.tree.blockSignals(False)
 
     def _sync_curves(self) -> None:
-        self._checked = {self._name(i) for i in self._iter_items()
-                         if i.checkState() == Qt.CheckState.Checked}
+        self._checked = {n for n, it in self._leaves.items()
+                         if it.checkState(0) == Qt.CheckState.Checked}
+        self._show_counts()
         for name in list(self._curves):
             if name not in self._checked:
                 self.plot.removeItem(self._curves.pop(name))

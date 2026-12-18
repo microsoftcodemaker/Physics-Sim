@@ -670,6 +670,39 @@ class Viewport(QWidget):
         self._frame_bodies()
         self.plotter.render()
 
+    def frame_selected(self) -> None:
+        """Centre the view on the selected item and fit it, keeping the view direction;
+        with nothing selected, fit every body. Eases there like an axis click."""
+        start = self._camera_state()
+        box = self._item_bounds(self.selected) if self.selected else None
+        if box is None:
+            self._frame_bodies()
+            end = self._camera_state()
+        else:
+            lo, hi = box
+            radius = max(0.5 * float(np.linalg.norm(hi - lo)), 0.1)
+            half_angle = math.radians(self.plotter.camera.GetViewAngle()) / 2
+            # the item's bounding sphere fills about half the view's height
+            end = dict(start, focal=(lo + hi) / 2, dist=radius / (0.5 * math.tan(half_angle)))
+        self._animate_camera(start, end)
+
+    def _item_bounds(self, item_id: str) -> tuple[np.ndarray, np.ndarray] | None:
+        """World box (lo, hi) round what is drawn for an item: a body, or a joint, spring,
+        coupling or load, falling back to the bodies it acts on."""
+        actors = list(self._att_actors.get(item_id, []))
+        if item_id in self._body_actors:
+            actors = [self._body_actors[item_id]]
+        boxes = [b for b in (a.GetBounds() for a in actors if a.GetVisibility())
+                 if b[0] <= b[1] and np.all(np.isfinite(b))]
+        if not boxes:
+            item = self.scene.item(item_id)
+            ids = [getattr(item, k, None) for k in ("body_a", "body_b", "body")]
+            boxes = [self._body_actors[i].GetBounds() for i in ids if i in self._body_actors]
+        if not boxes:
+            return None
+        b = np.array(boxes, float)
+        return b[:, 0::2].min(axis=0), b[:, 1::2].max(axis=0)
+
     def _frame_bodies(self) -> None:
         """Keep the view direction; centre and fit the bodies, with room for arrows."""
         if not self._body_actors:

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
 
+import mujoco
 import numpy as np
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence, QShortcut
@@ -51,7 +53,9 @@ from physics_sim.transport import TransportBar
 from physics_sim.variables_panel import VariablesPanel
 from physics_sim.viewport import Viewport
 
-EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+# A packaged build (PyInstaller) keeps examples/ inside its bundle folder.
+EXAMPLES = (Path(getattr(sys, "_MEIPASS", "")) if getattr(sys, "frozen", False)
+            else Path(__file__).resolve().parents[2]) / "examples"
 LOGO = Path(__file__).resolve().parent / "assets" / "logo.svg"
 FPS = 60
 # While running, each tick simulates the wall time since the last one (in the same small
@@ -186,8 +190,9 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         self.export_action = self._act("Export &CSV…", self.export_csv, "Ctrl+E")
         file_menu.addAction(self.export_action)
-        self.import_mesh_action = self._act("Import &mesh (STL, OBJ)…", self.import_mesh,
-                                            "Ctrl+I", tip="Add a body shaped like a mesh file")
+        # Qt passes the action's checked flag to the slot: call these without it.
+        self.import_mesh_action = self._act("Import &mesh (STL, OBJ)…",
+                                            lambda: self.import_mesh(), "Ctrl+I", tip="Add a body shaped like a mesh file")
         file_menu.addAction(self.import_mesh_action)
         file_menu.addSeparator()
         file_menu.addAction(self._act("&Quit", self.close, "Ctrl+Q"))
@@ -199,7 +204,7 @@ class MainWindow(QMainWindow):
         self.rotate_action = self._act("&Rotate 15° about z", self.rotate_selected, "Shift+R")
         self.ground_action = self._act("Place on &ground", self.place_on_ground, "G")
         self.duplicate_action = self._act("D&uplicate", self.duplicate_selected, "Ctrl+D")
-        self.group_action = self._act("&Group bodies…", self.group_bodies, "Ctrl+G",
+        self.group_action = self._act("&Group bodies…", lambda: self.group_bodies(), "Ctrl+G",
                                       tip="Join bodies into one rigid body")
         self.ungroup_action = self._act("U&ngroup", lambda: self.ungroup(self.selected),
                                         "Ctrl+Shift+G", tip="Split a group back into its parts")
@@ -210,6 +215,10 @@ class MainWindow(QMainWindow):
 
         view = mb.addMenu("&View")
         view.addAction(self._act("Reset camera", self.viewport.reset_camera, "Home"))
+        self.frame_action = self._act(
+            "&Centre on selection", self.viewport.frame_selected, "F",
+            tip="Centre and fit the view on the selected item, or on every body (F)")
+        view.addAction(self.frame_action)
         for dock in self.findChildren(QDockWidget):
             view.addAction(dock.toggleViewAction())
 
@@ -683,7 +692,8 @@ class MainWindow(QMainWindow):
             return False
         self.recorder = Recorder(self.sim.channel_names(), self.sim.channel_units())
         self.recorder.add(self.sim.sample())
-        self.plots.set_channels(self.recorder.names, self.recorder.units)
+        self.plots.set_channels(self.recorder.names, self.recorder.units,
+                                self.sim.channel_groups())
         self.plots.update_data(self.recorder)
         self.set_mode("select")
         self.viewport.set_simulation(self.sim)
@@ -1011,9 +1021,67 @@ def run(argv: list[str] | None = None) -> int:
         import ctypes
 
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PhysicsSim.App")
+    _log_mujoco_warnings()
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName("Physics Sim")
     app.setWindowIcon(QIcon(str(LOGO)))
     win = MainWindow(argv[1] if len(argv) > 1 else None)
     win.show()
+    smoke = os.environ.get("PHYSICS_SIM_SMOKE_TEST")
+    if smoke:
+        QTimer.singleShot(1500, lambda: _smoke_test(win, Path(smoke)))
     return app.exec()
+
+
+def user_data_dir() -> Path:
+    """Where the app keeps its own files: the user's local app data (an installed copy
+    can't write next to its exe)."""
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Physics Sim"
+
+
+def _log_mujoco_warnings() -> None:
+    """MuJoCo writes warnings to MUJOCO_LOG.TXT in the current folder, which for an
+    installed copy is its read-only program folder: append them to a log in the user's
+    app data instead. (An unstable run is also reported in the window.)"""
+    path = user_data_dir() / "mujoco_log.txt"
+
+    def warn(message: str) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}\n")
+        except OSError:
+            pass
+
+    mujoco.set_mju_user_warning(warn)
+
+
+def _smoke_test(win: MainWindow, report: Path) -> None:
+    """Packaging check (scripts/build_exe.py): run the scene for a moment, save a
+    screenshot next to ``report``, write one line saying how it went, and quit."""
+
+    def finish(line: str) -> None:
+        report.write_text(line, encoding="utf-8")
+        win.dirty = False
+        QApplication.instance().quit()
+
+    def shoot() -> None:
+        try:
+            win.grab().save(str(report.with_suffix(".png")))
+            t = win.sim.time if win.sim is not None else 0.0
+            examples = len(list(EXAMPLES.glob("*.json")))
+            finish(f"ok t={t:.3f} bodies={len(win.scene.bodies)} "
+                   f"variables={len(win.scene.variables)} examples={examples}")
+        except Exception as exc:  # noqa: BLE001 - reported to the build script
+            finish(f"error {exc!r}")
+
+    try:
+        win.toggle_run()
+        for _ in range(30):
+            win._advance()
+        if win.running:
+            win.toggle_run()
+    except Exception as exc:  # noqa: BLE001 - reported to the build script
+        finish(f"error {exc!r}")
+        return
+    QTimer.singleShot(800, shoot)  # let the panels lay themselves out before the picture

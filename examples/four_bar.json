@@ -46,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "d972b22f"
+      "id": "1dc5b337"
     },
     {
       "name": "Coupler",
@@ -92,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "7240db22"
+      "id": "4c1598bc"
     },
     {
       "name": "Rocker",
@@ -138,14 +138,14 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "f7ef710d"
+      "id": "516db868"
     }
   ],
   "attachments": [
     {
       "name": "Drive",
       "kind": "pin",
-      "body_a": "d972b22f",
+      "body_a": "1dc5b337",
       "body_b": null,
       "point_a": [
         -0.15000000000000002,
@@ -180,13 +180,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "3b05815a"
+      "id": "70ee5218"
     },
     {
       "name": "Joint A",
       "kind": "pin",
-      "body_a": "d972b22f",
-      "body_b": "7240db22",
+      "body_a": "1dc5b337",
+      "body_b": "4c1598bc",
       "point_a": [
         0.15000000000000002,
         0,
@@ -220,13 +220,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "e46f9009"
+      "id": "c77d47e3"
     },
     {
       "name": "Joint B",
       "kind": "pin",
-      "body_a": "f7ef710d",
-      "body_b": "7240db22",
+      "body_a": "516db868",
+      "body_b": "4c1598bc",
       "point_a": [
         0.39999999999999997,
         0,
@@ -260,12 +260,12 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "fe0268da"
+      "id": "8e2ed7ee"
     },
     {
       "name": "Rocker pivot",
       "kind": "pin",
-      "body_a": "f7ef710d",
+      "body_a": "516db868",
       "body_b": null,
       "point_a": [
         -0.39999999999999997,
@@ -300,7 +300,7 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "2f841287"
+      "id": "21714c69"
     }
   ],
   "loads": [],

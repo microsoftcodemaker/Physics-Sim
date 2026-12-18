@@ -46,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "2c970f1c"
+      "id": "4f90e491"
     },
     {
       "name": "Weight",
@@ -92,15 +92,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "dd0c07fe"
+      "id": "dac5a2c6"
     }
   ],
   "attachments": [
     {
       "name": "Test rope",
       "kind": "rope",
-      "body_a": "2c970f1c",
-      "body_b": "dd0c07fe",
+      "body_a": "4f90e491",
+      "body_b": "dac5a2c6",
       "point_a": [
         0,
         0,
@@ -134,14 +134,14 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "9c21812a"
+      "id": "e23876d5"
     }
   ],
   "loads": [
     {
       "name": "Pull",
       "kind": "force",
-      "body": "dd0c07fe",
+      "body": "dac5a2c6",
       "point": [
         0.0,
         0.0,
@@ -162,7 +162,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "60ae44a8"
+      "id": "e2337231"
     }
   ],
   "variables": [
@@ -174,7 +174,7 @@
       "unit": "N",
       "lo": 50.0,
       "hi": 400.0,
-      "id": "d9cff898"
+      "id": "bc35247d"
     }
   ],
   "rules": [
@@ -184,12 +184,12 @@
       "actions": [
         {
           "kind": "break",
-          "target": "9c21812a",
+          "target": "e23876d5",
           "value": "0"
         },
         {
           "kind": "off",
-          "target": "60ae44a8",
+          "target": "e2337231",
           "value": "0"
         },
         {
@@ -200,7 +200,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "b813d19b"
+      "id": "8eda2e72"
     }
   ],
   "settings": {
