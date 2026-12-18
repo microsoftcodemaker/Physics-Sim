@@ -20,8 +20,10 @@ motors are applied as external forces each step.
 
 Formulas (see :mod:`physics_sim.expressions`) are worked out at the start of every
 step, in this order: pin angles, formula variables (each after the ones it needs),
-rules (whose actions take effect in the same step), then loads, motors and attachment
-lengths that use them.
+rules (whose actions take effect in the same step), then loads, motors, attachment
+lengths and body masses that use them. A body's mass is set in the model each step,
+its inertia scaled with it (same shape); the mass gained or lost moves with the body,
+so it gives no push of its own.
 """
 
 from __future__ import annotations
@@ -66,6 +68,7 @@ PIN_HALF_SPAN = 0.05  # m between the hinge's anchor and each of its two connect
 # very light body, so the joint would give more.
 CARRIAGE_MASS = 1e-3
 CARRIAGE_IMP = '"0.9999 0.9999 0.001 0.5 2"'  # solimp of carriage welds and couplings
+_YZX, _ZXY = [1, 2, 0], [2, 0, 1]  # columns for a cross product: (a × b) = a_yzx b_zxy - ...
 
 DRIVEN_FIELDS = {  # attachment fields that may hold a formula, by kind
     "pin": ("motor_speed", "motor_torque", "motor_angle", "joint_rest"),
@@ -98,6 +101,11 @@ def drive_time_constant(timestep: float) -> float:
 
 def is_driven(b: Body) -> bool:
     return b.driven and not b.fixed
+
+
+def has_mass_formula(b: Body) -> bool:
+    """A moving body whose mass follows a formula (a fixed body's mass plays no part)."""
+    return bool(str(b.mass_formula).strip()) and not b.fixed
 
 
 def _unit(v) -> np.ndarray:
@@ -174,9 +182,10 @@ class ScenePreview:
 
     def __init__(self, scene: Scene, dt: float = 0.001):
         ev = self.ev = Evaluator(dt)
-        for group, kind in ((scene.bodies, "body"), (scene.loads, "load")):
-            for it in group:
-                ev.add_item(it.name, kind, lambda q: 0.0)
+        for b in scene.bodies:  # a body's mass is known before simulating: its start value
+            ev.add_item(b.name, "body", lambda q, b=b: float(b.mass) if q == "mass" else 0.0)
+        for ld in scene.loads:
+            ev.add_item(ld.name, "load", lambda q: 0.0)
         for a in scene.attachments:
             ev.add_item(a.name, a.kind, lambda q: 0.0)
         for r in scene.rules:
@@ -658,6 +667,7 @@ class _Path:
 class Simulation:
     def __init__(self, scene: Scene):
         self.scene = scene.copy()
+        self._start_masses()
         xml, self._constraints = build_mjcf(self.scene)
         self.xml = xml
         try:
@@ -769,6 +779,17 @@ class Simulation:
                 else:
                     setattr(a, name, float(value))
         self._compile_rules()
+        # bodies whose mass follows a formula: [body, model body, code, mass and inertia
+        # as built]; the masses now, of every body, for the mass reading
+        m = self.model
+        self._masses = []
+        for b in sc.bodies:
+            if has_mass_formula(b):
+                i = self._body_index[b.id]
+                self._masses.append((b, i, ev.compile(b.mass_formula, f"{b.name} mass"),
+                                     float(m.body_mass[i]), m.body_inertia[i].copy()))
+        self._mass_now = {b.id: float(b.mass) for b in sc.bodies}
+        self._const_data: mujoco.MjData | None = None
         self._paths: list[_Path] = []
         for b in sc.bodies:
             if not is_driven(b):
@@ -1001,7 +1022,13 @@ class Simulation:
         v.value = float(value)
         self.ev.ns[name] = float(value)
 
+    def mass(self, body_id: str) -> float:
+        """A body's mass now (kg): it may follow a formula."""
+        return self._mass_now[body_id]
+
     def _body_reading(self, body_id: str, q: str) -> float:
+        if q == "mass":
+            return self._mass_now[body_id]
         pos, rot = self.body_pose(body_id)
         if q in ("x", "y", "z"):
             return float(pos["xyz".index(q)])
@@ -1141,6 +1168,50 @@ class Simulation:
             else:  # rod: MuJoCo holds (length - length at the start)
                 m.eq_data[c.eq_ids[0], 0] = length - c.start_distance
 
+    def _start_masses(self) -> None:
+        """Build with each mass formula's value at the start, where it can be worked out
+        before simulating (readings count as 0 then; the first step sets the true value)."""
+        bodies = [b for b in self.scene.bodies if has_mass_formula(b)]
+        if not bodies:
+            return
+        try:
+            preview = ScenePreview(self.scene)
+            for b in bodies:
+                mass = preview.value(b.mass_formula, f"{b.name} mass")
+                if mass > 0 and math.isfinite(mass):
+                    b.mass = mass
+        except FormulaError as exc:
+            raise SceneError(str(exc)) from None
+
+    def _set_masses(self) -> None:
+        """Set the mass of each body that follows a formula, its inertia with it (only
+        when it has changed: MuJoCo then has to work out its constants again)."""
+        if not self._masses:
+            return
+        m = self.model
+        changed = False
+        for b, i, code, m0, inertia0 in self._masses:
+            mass = self.ev.eval(code)
+            if not (mass > 0 and math.isfinite(mass)):
+                raise FormulaError(f"{b.name} mass: it has to stay above 0 kg, but is "
+                                   f"{mass:g} kg at t = {self.time:.4g} s")
+            self._mass_now[b.id] = mass
+            if mass != m.body_mass[i]:
+                m.body_mass[i] = mass
+                m.body_inertia[i] = inertia0 * (mass / m0)  # same shape: scales with it
+                self._drag_mass[self._drag_row[b.id]] = mass
+                changed = True
+        if changed:
+            self._refresh_constants()
+
+    def _refresh_constants(self) -> None:
+        """Work out again what MuJoCo derives from the masses when it builds the model:
+        its mass matrix of free bodies (dof_M0) and how stiff its constraints are. Without
+        this a new mass would not move the body any differently."""
+        if self._const_data is None:  # mj_setConst moves the state it is given
+            self._const_data = mujoco.MjData(self.model)
+        mujoco.mj_setConst(self.model, self._const_data)
+
     # ---- state
 
     @property
@@ -1203,6 +1274,7 @@ class Simulation:
         if not peek:
             self._check_rules()
         self._set_lengths()
+        self._set_masses()
         self._drive_paths()
 
         for ld, signal in self._loads:
@@ -1344,8 +1416,10 @@ class Simulation:
                 self._drag_fixed[k] = m.fixed_cd
             if m.silhouette is not None:
                 self._drag_mesh.append((k, m))
-        self._drag_sphere_area = self._drag_sphere[:, 0].copy()
-        self._drag_sphere_cda = self._drag_sphere[:, 0] * self._drag_sphere[:, 1]
+        # per body: [[box face areas], [their Cd·A]] and [sphere area, its Cd·A]
+        self._drag_box = np.stack([self._drag_faces, self._drag_face_cda], axis=1)
+        self._drag_round = np.column_stack([self._drag_sphere[:, 0],
+                                            self._drag_sphere[:, 0] * self._drag_sphere[:, 1]])
         self._drag_has_cyl = bool((self._drag_kind == 1).any())
         self._drag_has_fixed = bool(np.isfinite(self._drag_fixed).any())
 
@@ -1355,15 +1429,14 @@ class Simulation:
             return
         d, s = self.data, self.scene.settings
         idx = self._drag_idx
-        cvel = d.cvel[idx]
+        cvel = d.cvel[idx]  # a copy (fancy indexing): v below may be changed in place
         w = cvel[:, :3]
         # velocity of each body's origin: cvel is about its tree's centre of mass
-        # (v + ω × r written out: np.cross is slow on small arrays)
-        r = d.xpos[idx] - d.subtree_com[self._drag_root]
-        v = cvel[:, 3:].copy()
-        v[:, 0] += w[:, 1] * r[:, 2] - w[:, 2] * r[:, 1]
-        v[:, 1] += w[:, 2] * r[:, 0] - w[:, 0] * r[:, 2]
-        v[:, 2] += w[:, 0] * r[:, 1] - w[:, 1] * r[:, 0]
+        # (v + ω × r, all three components at once: np.cross is slow on small arrays)
+        r = d.xpos[idx]
+        r -= d.subtree_com[self._drag_root]
+        v = cvel[:, 3:]
+        v += w[:, _YZX] * r[:, _ZXY] - w[:, _ZXY] * r[:, _YZX]
         if s.linear_drag or s.angular_drag:
             d.xfrc_applied[idx, :3] -= s.linear_drag * v
             d.xfrc_applied[idx, 3:] -= s.angular_drag * w
@@ -1379,8 +1452,10 @@ class Simulation:
         u /= np.sqrt(np.einsum("ij,ij->i", u, u))[:, None]
         # each body's coefficients are zero for the shapes it isn't, so the sums below
         # are exactly its own shape's values
-        area = np.einsum("ij,ij->i", self._drag_faces, u) + self._drag_sphere_area
-        cda = np.einsum("ij,ij->i", self._drag_face_cda, u) + self._drag_sphere_cda
+        # boxes' area and Cd·A in one product, plus spheres' (constant) ones
+        both = np.einsum("nkj,nj->nk", self._drag_box, u)
+        both += self._drag_round
+        area, cda = both[:, 0], both[:, 1]
         if self._drag_has_cyl:
             cos = u[:, 2]
             sin = np.sqrt(np.maximum(0.0, 1 - cos * cos))
@@ -1539,6 +1614,8 @@ class Simulation:
                       ("wz", "rad/s"), ("drag", "N"))
         for b in self._moving:
             out += [(f"{b.name} {k}", u) for k, u in body_units]
+            if has_mass_formula(b):
+                out.append((f"{b.name} mass", "kg"))
             if is_driven(b):
                 out += [(f"{b.name} drive |F|", "N"), (f"{b.name} drive |M|", "N·m")]
         for c in self._constraints:
@@ -1583,6 +1660,8 @@ class Simulation:
             vel = self._velocity(b.id)
             row += [*pos, *vel[3:], float(np.linalg.norm(vel[3:])), *vel[:3],
                     self.air_drag(b.id)[0]]
+            if has_mass_formula(b):
+                row.append(self._mass_now[b.id])
             if is_driven(b):
                 force, torque = self.drive_force(b.id)
                 row += [float(np.linalg.norm(force)), float(np.linalg.norm(torque))]

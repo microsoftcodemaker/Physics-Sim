@@ -206,8 +206,8 @@ def test_rod_and_spring_lengths_follow_formulas():
 
 def test_bad_formulas_stop_the_scene_with_a_message():
     s, b = floating_box()
-    s.add_load("force", b.id, magnitude="Box1.mass")
-    with pytest.raises(SceneError, match="no reading 'mass'"):
+    s.add_load("force", b.id, magnitude="Box1.colour")
+    with pytest.raises(SceneError, match="no reading 'colour'"):
         Simulation(s)
     s.loads[0].magnitude = "1"
     s.add_variable("formula", name="a", formula="b")

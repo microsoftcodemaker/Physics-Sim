@@ -46,7 +46,7 @@ from physics_sim.scene import (
     euler_xyz_to_matrix,
     matrix_to_euler_xyz,
 )
-from physics_sim.simulation import Recorder, SceneError, Simulation
+from physics_sim.simulation import Recorder, SceneError, Simulation, has_mass_formula
 from physics_sim.transport import TransportBar
 from physics_sim.variables_panel import VariablesPanel
 from physics_sim.viewport import Viewport
@@ -136,6 +136,17 @@ class MainWindow(QMainWindow):
         self._update_title()
 
     # ------------------------------------------------------------------ setup
+
+    def _show_arrow_scale(self, text: str) -> None:
+        """What 1 m of arrow means, in the status bar. It changes while running: it keeps
+        the room it has had (no jitter as digits change), taking more at once when needed,
+        and gives it back when there is nothing to say."""
+        label = self.arrow_label
+        label.setText(text)
+        need = label.sizeHint().width() if text else 0
+        if need > label.minimumWidth() or not text:
+            label.setMinimumWidth(need)
+            self.statusBar().layout().activate()
 
     def size_bottom_docks(self) -> None:
         """Plots get most of the bottom; Variables the rest."""
@@ -306,7 +317,7 @@ class MainWindow(QMainWindow):
         vp.couplingRequested.connect(self._create_coupling)
         vp.loadRequested.connect(self._create_load)
         vp.status.connect(lambda msg: self.statusBar().showMessage(msg))
-        vp.arrowScale.connect(self.arrow_label.setText)
+        vp.arrowScale.connect(self._show_arrow_scale)
         self.tree.itemSelected.connect(self.select)
         self.props.changed.connect(self._property_changed)
         self.variables.changed.connect(self._variables_changed)
@@ -697,6 +708,7 @@ class MainWindow(QMainWindow):
         self.run_action.setText("Pause" if running else "Run")
         self.run_action.setIcon(tool_icon("pause" if running else "play"))
         self.transport.set_running(running)
+        self.viewport.set_running(running)
         if self.sim is None:
             self.transport.show_state("editing", 0.0)
         else:
@@ -819,6 +831,8 @@ class MainWindow(QMainWindow):
                 f"velocity  {fmt(vel[3:])} m/s   |v| {np.linalg.norm(vel[3:]):.3f}",
                 f"ang. vel  {fmt(vel[:3])} rad/s",
             ]
+            if has_mass_formula(item):
+                lines.append(f"mass  {sim.mass(item.id):.4g} kg   (follows its formula)")
             if item.driven and not item.fixed:
                 df, dm = sim.drive_force(item.id)
                 lines += [f"path F  {fmt(df)} N   |F| {np.linalg.norm(df):.3f}",

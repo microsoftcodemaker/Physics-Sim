@@ -32,7 +32,7 @@ LAGGED = ("integral", "prev", "delay", "smooth")
 
 _BODY = {"x": "m", "y": "m", "z": "m", "vx": "m/s", "vy": "m/s", "vz": "m/s",
          "speed": "m/s", "wx": "rad/s", "wy": "rad/s", "wz": "rad/s", "rx": "°", "ry": "°",
-         "rz": "°", "drag": "N", "drive_F": "N", "drive_M": "N·m"}
+         "rz": "°", "drag": "N", "drive_F": "N", "drive_M": "N·m", "mass": "kg"}
 _JOINT = {"Fx": "N", "Fy": "N", "Fz": "N", "F": "N", "Mx": "N·m", "My": "N·m", "Mz": "N·m",
           "M": "N·m"}
 _LINE = {"tension": "N", "length": "m", "L0": "m"}
@@ -59,6 +59,7 @@ READING_HELP = {
     **dict.fromkeys(("Fx", "Fy", "Fz"), "joint force on the body"),
     **dict.fromkeys(("Mx", "My", "Mz"), "joint moment"),
     "speed": "speed", "drag": "air drag force",
+    "mass": "mass now (it may follow a formula)",
     "drive_F": "force its path applies (driven bodies)",
     "drive_M": "moment its path applies (driven bodies)", "angle": "turn since the start",
     "F": "size of the joint force", "M": "size of the joint moment",

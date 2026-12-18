@@ -67,6 +67,11 @@ class Body:
     orientation (° about the world x, then y, then z axes), each a number or a formula
     in t. With ``drive_rotation`` off only the position is driven and it turns freely.
     It still has its mass: the force the path needs includes moving the body itself.
+
+    ``mass_formula``, when not empty, is a formula for the mass (kg), worked out every
+    step like any other (e.g. ``m_payload`` or ``5 - 0.2*t``); ``mass`` then holds its
+    value at the start as last worked out, which the editor uses (inertia, grouping).
+    The inertia changes with the mass, the shape staying as it is.
     """
 
     name: str
@@ -75,6 +80,7 @@ class Body:
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.1])
     rotation: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     mass: float = 1.0
+    mass_formula: str = ""  # empty: the mass is fixed
     fixed: bool = False
     friction: float = 0.8
     restitution: float = 0.0  # bounce, 0 to 0.99: 0 keeps the usual (dead) contact
@@ -516,6 +522,9 @@ class Scene:
             return None, "Ungroup a group before putting it in another."
         if any(b.is_mesh for b in parts):
             return None, "Imported meshes can't be grouped yet."
+        if any(b.mass_formula for b in parts):
+            return None, ("A body whose mass follows a formula can't be grouped; give it a "
+                          "fixed mass first.")
         mass = sum(b.mass for b in parts)
         com = sum(b.mass * np.asarray(b.position, float) for b in parts) / mass
         group = Body(name=self.unique_name("Group"), shape="group",

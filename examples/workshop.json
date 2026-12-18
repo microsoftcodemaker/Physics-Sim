@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "446f5818"
+      "id": "c21ed24c"
     },
     {
       "name": "Pinion",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "d7df5e59"
+      "id": "6c79ab00"
     },
     {
       "name": "Gear",
@@ -111,6 +113,7 @@
         0.0
       ],
       "mass": 3.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -135,7 +138,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "4b071f59"
+      "id": "83dd6406"
     },
     {
       "name": "Rack",
@@ -156,6 +159,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -180,7 +184,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "bdd654e5"
+      "id": "a7800da0"
     },
     {
       "name": "Beam",
@@ -201,6 +205,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -225,7 +230,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "b2e55297"
+      "id": "c0ed4301"
     },
     {
       "name": "Trolley",
@@ -246,6 +251,7 @@
         0.0
       ],
       "mass": 2.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -270,7 +276,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "5f8dc893"
+      "id": "d15426f6"
     },
     {
       "name": "Hook",
@@ -291,6 +297,7 @@
         0.0
       ],
       "mass": 2.5,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -330,6 +337,7 @@
             0.0
           ],
           "mass": 0.5,
+          "mass_formula": "",
           "fixed": false,
           "friction": 0.8,
           "restitution": 0.0,
@@ -354,7 +362,7 @@
           "mesh_faces": [],
           "mesh_pieces": [],
           "mesh_source": "",
-          "id": "4f974d9a"
+          "id": "e556d024"
         },
         {
           "name": "Sphere1",
@@ -375,6 +383,7 @@
             0.0
           ],
           "mass": 2.0,
+          "mass_formula": "",
           "fixed": false,
           "friction": 0.8,
           "restitution": 0.0,
@@ -399,14 +408,14 @@
           "mesh_faces": [],
           "mesh_pieces": [],
           "mesh_source": "",
-          "id": "1aa59411"
+          "id": "a813439a"
         }
       ],
       "mesh_vertices": [],
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "b72e4827"
+      "id": "67cb3221"
     },
     {
       "name": "Post",
@@ -427,6 +436,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -451,7 +461,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "05de3b32"
+      "id": "72f4fa0f"
     },
     {
       "name": "Arm",
@@ -472,6 +482,7 @@
         0.0
       ],
       "mass": 0.5,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -496,7 +507,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "746e31e9"
+      "id": "5c19e0f7"
     },
     {
       "name": "Ball e0_9",
@@ -517,6 +528,7 @@
         0.0
       ],
       "mass": 0.3,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.9,
@@ -541,7 +553,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "77be9130"
+      "id": "d10d0130"
     },
     {
       "name": "Ball e0_6",
@@ -562,6 +574,7 @@
         0.0
       ],
       "mass": 0.3,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.6,
@@ -586,7 +599,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "18579c59"
+      "id": "cac7b162"
     },
     {
       "name": "Ball e0_3",
@@ -607,6 +620,7 @@
         0.0
       ],
       "mass": 0.3,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.3,
@@ -631,7 +645,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "3396614c"
+      "id": "25553df0"
     },
     {
       "name": "Roller",
@@ -652,6 +666,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -676,7 +691,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "be1814d4"
+      "id": "6d892696"
     }
   ],
   "attachments": [
@@ -684,7 +699,7 @@
       "name": "Drive pin",
       "kind": "pin",
       "body_a": null,
-      "body_b": "d7df5e59",
+      "body_b": "6c79ab00",
       "point_a": [
         -1.5,
         -0.1,
@@ -718,13 +733,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "b9a742e7"
+      "id": "1acdf747"
     },
     {
       "name": "Gear pin",
       "kind": "pin",
       "body_a": null,
-      "body_b": "4b071f59",
+      "body_b": "83dd6406",
       "point_a": [
         -1.04,
         -0.1,
@@ -758,13 +773,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "2c8e1283"
+      "id": "8fd65fc8"
     },
     {
       "name": "Rack slide",
       "kind": "slider",
       "body_a": null,
-      "body_b": "bdd654e5",
+      "body_b": "a7800da0",
       "point_a": [
         -1.04,
         -0.1,
@@ -798,13 +813,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "c36f2b26"
+      "id": "103f72a0"
     },
     {
       "name": "Trolley slide",
       "kind": "slider",
-      "body_a": "b2e55297",
-      "body_b": "5f8dc893",
+      "body_a": "c0ed4301",
+      "body_b": "d15426f6",
       "point_a": [
         0,
         0,
@@ -838,13 +853,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "15782bb5"
+      "id": "2fc1d563"
     },
     {
       "name": "Hook joint",
       "kind": "ball",
-      "body_a": "5f8dc893",
-      "body_b": "b72e4827",
+      "body_a": "d15426f6",
+      "body_b": "67cb3221",
       "point_a": [
         0,
         0,
@@ -878,13 +893,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "e60905c2"
+      "id": "ad8cd0b7"
     },
     {
       "name": "Arm hinge",
       "kind": "pin",
-      "body_a": "05de3b32",
-      "body_b": "746e31e9",
+      "body_a": "72f4fa0f",
+      "body_b": "5c19e0f7",
       "point_a": [
         0,
         -0.09,
@@ -918,14 +933,14 @@
       "joint_stiffness": 8.0,
       "joint_rest": 0.0,
       "joint_damping": 0.3,
-      "id": "b2f0f6b4"
+      "id": "15cee4a4"
     }
   ],
   "loads": [
     {
       "name": "Kick",
       "kind": "impulse",
-      "body": "746e31e9",
+      "body": "5c19e0f7",
       "point": [
         0.3,
         0,
@@ -946,12 +961,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "ad9cba0a"
+      "id": "cbe0508d"
     },
     {
       "name": "Push",
       "kind": "impulse",
-      "body": "be1814d4",
+      "body": "6d892696",
       "point": [
         0.0,
         0.0,
@@ -972,7 +987,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "175ce282"
+      "id": "aac7b26f"
     }
   ],
   "variables": [
@@ -984,7 +999,7 @@
       "unit": "rad/s",
       "lo": 0.0,
       "hi": 4.0,
-      "id": "7f813c48"
+      "id": "2b26c582"
     },
     {
       "name": "amp",
@@ -994,7 +1009,7 @@
       "unit": "m",
       "lo": 0.0,
       "hi": 0.8,
-      "id": "b1a5b291"
+      "id": "a4bf8397"
     },
     {
       "name": "swing",
@@ -1004,7 +1019,7 @@
       "unit": "\u00b0",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "183d3a81"
+      "id": "b28be3cc"
     }
   ],
   "rules": [
@@ -1014,13 +1029,13 @@
       "actions": [
         {
           "kind": "set",
-          "target": "7f813c48",
+          "target": "2b26c582",
           "value": "2"
         }
       ],
       "repeat": true,
       "enabled": true,
-      "id": "f0a51879"
+      "id": "6c613114"
     },
     {
       "name": "Kick arm",
@@ -1028,13 +1043,13 @@
       "actions": [
         {
           "kind": "fire",
-          "target": "ad9cba0a",
+          "target": "cbe0508d",
           "value": "0"
         }
       ],
       "repeat": false,
       "enabled": true,
-      "id": "3509ebba"
+      "id": "d062eda2"
     },
     {
       "name": "Arm at stop",
@@ -1042,7 +1057,7 @@
       "actions": [],
       "repeat": true,
       "enabled": true,
-      "id": "7f7d10cc"
+      "id": "91ccfae4"
     }
   ],
   "settings": {
@@ -1065,20 +1080,20 @@
   "couplings": [
     {
       "name": "Mesh",
-      "joint_a": "b9a742e7",
-      "joint_b": "2c8e1283",
+      "joint_a": "1acdf747",
+      "joint_b": "8fd65fc8",
       "ratio": -0.5,
       "style": "gear",
-      "id": "616c00f4",
+      "id": "7cc5e22b",
       "kind": "coupling"
     },
     {
       "name": "Rack drive",
-      "joint_a": "2c8e1283",
-      "joint_b": "c36f2b26",
+      "joint_a": "8fd65fc8",
+      "joint_b": "103f72a0",
       "ratio": 0.3,
       "style": "rack",
-      "id": "56040a6b",
+      "id": "b9235369",
       "kind": "coupling"
     }
   ]

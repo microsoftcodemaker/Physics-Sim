@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 2.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "fa70bb98"
+      "id": "15564d1c"
     },
     {
       "name": "Bob",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,14 +92,14 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "2a9148bd"
+      "id": "eee27294"
     }
   ],
   "attachments": [
     {
       "name": "Pivot",
       "kind": "pin",
-      "body_a": "fa70bb98",
+      "body_a": "15564d1c",
       "body_b": null,
       "point_a": [
         0.5,
@@ -132,13 +134,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "8486d07a"
+      "id": "071a14b2"
     },
     {
       "name": "Rope",
       "kind": "rope",
       "body_a": null,
-      "body_b": "2a9148bd",
+      "body_b": "eee27294",
       "point_a": [
         0.8,
         0,
@@ -172,14 +174,14 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "1415e53b"
+      "id": "0a0f1a1d"
     }
   ],
   "loads": [
     {
       "name": "Kick",
       "kind": "impulse",
-      "body": "fa70bb98",
+      "body": "15564d1c",
       "point": [
         -0.5,
         0,
@@ -200,12 +202,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "2b1970fc"
+      "id": "f1548ee7"
     },
     {
       "name": "Push",
       "kind": "impulse",
-      "body": "2a9148bd",
+      "body": "eee27294",
       "point": [
         0.0,
         0.0,
@@ -226,7 +228,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "600a98b6"
+      "id": "762733ab"
     }
   ],
   "variables": [],

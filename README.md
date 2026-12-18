@@ -86,7 +86,8 @@ python -m physics_sim examples\four_bar.json # or open one directly
 | Edit anything | Select it in the view or the Scene list, change it in Properties |
 | Make a load change over time | Select it. **Varies by: expression** takes any formula in `t`; **Shapes** fills in a step, ramp, pulse, sine, square wave, decaying oscillation or frequency sweep. **Varies by: table** uses time points: **Edit table / import CSV…** imports a CSV, TSV or text file (pick the time and value columns; times in ms or minutes are converted), pastes cells from a spreadsheet, or lets you type them. A table can hold one value per row (along Direction) or x, y, z (the whole vector), step or interpolate between points, repeat, and be scaled. A preview under the load shows it over time, with a line at the current simulation time. |
 | Run | The bar under the view: **Run/Pause** (Space), **Step** (S), **Reset** (Ctrl+R), speed, the clock, and **Export CSV**. It shows whether you are editing, running or paused, and stays put when the plots are closed. Also in the **Simulate** menu. |
-| Control things while running | Open **Variables** (beside the plots, or the button on the simulation bar). A **parameter** is a number with a slider you can drag while running; a **formula** is worked out every step, e.g. `error = target - Arm_pivot.angle`. Any field with an **ƒ** button in Properties (motor speed, torque or angle; spring rest length; rope or rod length) and every load magnitude can use them, along with readings of the simulation such as `Box1.vx` or `Hoist_rope.tension`. **Insert reading** lists every name. Variables are plotted and exported like everything else. The **Controlled crane** example slews its arm and winds its rope from two sliders. |
+| Control things while running | Open **Variables** (beside the plots, or the button on the simulation bar). A **parameter** is a number with a slider you can drag while running; a **formula** is worked out every step, e.g. `error = target - Arm_pivot.angle`. Any field with an **ƒ** button in Properties (a body's mass; motor speed, torque or angle; spring rest length; rope or rod length) and every load magnitude can use them, along with readings of the simulation such as `Box1.vx` or `Hoist_rope.tension`. **Insert reading** lists every name. Variables are plotted and exported like everything else. The **Controlled crane** example slews its arm and winds its rope from two sliders. |
+| Let a mass change | Select a body and press **ƒ** beside **Mass**: give a formula in kg, e.g. `m_load` (a parameter, so its slider or a rule's **Set parameter** changes the mass while running), `5 - 0.2*t` (fuel burning) or `2 + integral(flow)` (a filling bucket). It is worked out every step; the inertia changes with it, the shape staying the same. The mass gained or lost moves with the body, so it gives no push of its own (a rocket's thrust is a separate force). Reading `Box1.mass` works for every body; one with a formula also gets a **mass** line in the readout and a plot/CSV channel. Readings count as 0 in the editor, so a mass that uses them is built with its last value and set properly from the first step. A mass that reaches 0 kg stops the run with a message. Bodies whose mass follows a formula can't be grouped. |
 | React to what happens | **Variables › Rules › + Rule**: **When** a condition becomes true (e.g. `Test_rope.tension > rated_load` or `Box1.x > 2`), do one or more actions in order: **Set parameter** (to a number or formula), **Turn on / Turn off** a load or a pin's motor, **Break** an attachment (it stops holding anything and disappears), **Fire impulse**, **Pause**. A rule fires once, or every time its condition turns from false to true. Firings are listed under **Events** and marked on the plots; formulas can read `Rule1.count` and `Rule1.last`. Loads and motors have **On at start** so a rule can switch them on later. The **Rope load test** example pulls a rope until it fails at its rated load. |
 | Move a support along a path | Select a body, tick **Driven: Follow a path**, and give **Move** (m) and **Turn** (°) as numbers or formulas in `t`, measured from where it starts (**Shapes** has shakes, sweeps, ground shaking, smooth moves and turns). The body then goes exactly there, whatever pushes on it, and carries whatever sits on or is attached to it, like a shake table, a moving base or a turntable. Untick **Drive rotation** to drive only its position. It keeps its mass, and the readout, the plots and `Table.drive_F` give the force the path needs. A driven body doesn't touch the ground or fixed bodies: it is the support. The **Shake table** example shakes a tall block and a hanging lamp; drag `amp` and `freq` to find where the block topples. |
 | Drive a joint to an angle | Set a pin's **Motor** to **angle**: a servo that turns to the target (a number or formula, in degrees from where the run starts), with a stiffness, damping and torque limit. It reports STALLED when it can't reach the target within its limit. |
@@ -163,8 +164,13 @@ joints.
 
 Each step starts by measuring pin angles, then works out formula variables, then checks
 rules (an action takes effect in the step its rule fires; Pause stops at that step), then loads,
-motors and lengths that use them (spring rest lengths, rope ranges and rod equalities are
-changed in the model as it runs). `freedom.py` decides what may be driven: every pin, weld and
+motors, lengths and masses that use them (spring rest lengths, rope ranges and rod equalities are
+changed in the model as it runs). A mass that follows a formula is built with its value at the
+start and then set in MuJoCo's `body_mass` each step it changes, with `body_inertia` scaled by
+the same ratio; `mj_setConst` (on a scratch copy of the state) then works out again what MuJoCo
+derives from masses when it builds a model: the mass matrix it keeps for free bodies
+(`dof_M0`, without which a new mass wouldn't change the motion at all) and the weights that set
+how stiff constraints are. `freedom.py` decides what may be driven: every pin, weld and
 fixed-length rod is a set of rows in MuJoCo's constraint Jacobian, and a drive (a speed or
 angle motor, or a rod whose length follows a formula) is one more row. The drive is allowed
 only if it raises the rank of the stacked rows, that is, if it controls a motion nothing else
@@ -209,7 +215,11 @@ conflicts, rules); sliders (g·sinθ down an incline, holding a body
 up and square, force, speed and position motors, stalling, two bodies pushed apart with
 momentum kept, conflicts, rules); driven paths (tracking, the force a shake
 table needs against m·A·ω² and its weight, friction carrying a box, a jolt-free start,
-turns, position-only drives, conflicts with welds and pins, no fight with the ground); simple and
+turns, position-only drives, conflicts with welds and pins, no fight with the ground); masses
+that follow formulas (a body gaining mass under a steady push reaching (F/k)·ln(1 + kt/m₀),
+a spring's sag m·g/k following a parameter a rule doubles, spin-up at τ/I as I scales with the
+mass, a pendulum staying on its pin as its bar grows tenfold, the reading, plot channel and
+saving, a mass reaching 0 stopping the run); simple and
 compound pendulum periods, spring static deflection, rope and rod tension, pin and cantilever
 weld reactions (force and moment), motor speed, and that every example's joints hold together.
 
@@ -235,9 +245,22 @@ keeps that inside the frame without changing any result:
   variables, rules) refresh 10 times a second; the 3D view every frame.
 - A rule watching an end stop reads only that joint's limit rows, and none at all when
   MuJoCo reports no active limits.
+- The axes in the corner turn only when the view turns. VTK's widget re-oriented itself
+  before every render, which made VTK rebuild its geometry: 2.5 ms of a 4.5 ms render. A
+  render of the workshop now takes 2.0 ms.
+- One render per frame: pyvista's own refresh (5 times a second, on top of every frame's
+  render) is paused while running, and rebuilding the view (pressing Run, every edit) renders
+  once at the end instead of once per object added (45 renders on Run in the workshop, now 4).
+- Air drag reads each body's velocity and works out its box areas with fewer, larger array
+  operations (bit-for-bit the same results on every example).
+- A mass that follows a formula costs nothing in a step where it doesn't change; when it
+  changes every step, MuJoCo's constants are worked out again each step (about 0.08 ms on
+  the workshop).
 
 Measured on the four-bar example after a minute's run with three curves plotted: 16.8 ms a
 frame with spikes to 36 ms before, 9.3 ms (worst 11.9 ms) after.
+The workshop example, running, in runs alternating with the version before the axes and
+render changes: 38–40 fps before, 51–54 fps after, both at 100 % of real time.
 
 ### Stated tolerances
 
@@ -255,7 +278,8 @@ what the tests allow, with the error measured when they were written in brackets
 | Stack of six 0.2 m boxes | stands | no sideways drift; settles < 6 mm (3.2 mm) |
 | Bounce with restitution e | e² × drop height | e within ±0.04, ±0.02 from e = 0.5 (≤ 0.03) |
 | Ball with rolling friction μr | stops in v² / (2 μr g / 1.4 r) | ±2.5 % (1.5 %: soft at low speed) |
-| Slider, pin with stops or in a coupling | exact joint | 0.1 % extra inertia (the hidden carriage) |
+| Slider, pin with stops or in a coupling | exact joint | 0.1 % extra inertia (the hidden carriage), sized from the start mass |
+| Mass following a formula, steady push | v = (F/k)·ln(1 + kt/m₀) | ±0.2 % (0.02 %; the mass is set at the start of each 1 ms step) |
 
 ## Not yet
 

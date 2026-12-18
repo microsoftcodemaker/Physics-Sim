@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "cdad2f83"
+      "id": "687f56c4"
     },
     {
       "name": "Beam",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 5.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,15 +92,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "78b7487e"
+      "id": "77f3e478"
     }
   ],
   "attachments": [
     {
       "name": "Root",
       "kind": "weld",
-      "body_a": "cdad2f83",
-      "body_b": "78b7487e",
+      "body_a": "687f56c4",
+      "body_b": "77f3e478",
       "point_a": [
         0.1,
         0,
@@ -132,14 +134,14 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "a0e2c431"
+      "id": "62cedccb"
     }
   ],
   "loads": [
     {
       "name": "Tip load",
       "kind": "force",
-      "body": "78b7487e",
+      "body": "77f3e478",
       "point": [
         0.75,
         0,
@@ -160,7 +162,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "a593c82b"
+      "id": "cc05a6bb"
     }
   ],
   "variables": [],

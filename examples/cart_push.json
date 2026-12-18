@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 10.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.5,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "0b5f9e2b"
+      "id": "0c96a338"
     }
   ],
   "attachments": [],
@@ -53,7 +54,7 @@
     {
       "name": "Hand push",
       "kind": "force",
-      "body": "0b5f9e2b",
+      "body": "0c96a338",
       "point": [
         -0.3,
         0,
@@ -879,12 +880,12 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "68b0c5cc"
+      "id": "0f94b49c"
     },
     {
       "name": "Side bump",
       "kind": "force",
-      "body": "0b5f9e2b",
+      "body": "0c96a338",
       "point": [
         0.0,
         0.0,
@@ -905,7 +906,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "a18ed6dd"
+      "id": "140412d1"
     }
   ],
   "variables": [],

@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "48af6ea4"
+      "id": "ba4519c3"
     },
     {
       "name": "Arm",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 2.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "61377f68"
+      "id": "a1fddbd4"
     },
     {
       "name": "Load",
@@ -111,6 +113,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -135,15 +138,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "149494cd"
+      "id": "6271f7c6"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "48af6ea4",
-      "body_b": "61377f68",
+      "body_a": "ba4519c3",
+      "body_b": "a1fddbd4",
       "point_a": [
         0,
         0,
@@ -177,13 +180,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "6a87f291"
+      "id": "63fe1917"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "61377f68",
-      "body_b": "149494cd",
+      "body_a": "a1fddbd4",
+      "body_b": "6271f7c6",
       "point_a": [
         0.45,
         0,
@@ -217,7 +220,7 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "29a5d3f6"
+      "id": "589dad82"
     }
   ],
   "loads": [],
@@ -230,7 +233,7 @@
       "unit": "\u00b0",
       "lo": -180.0,
       "hi": 180.0,
-      "id": "95a85834"
+      "id": "f7b9d6d3"
     },
     {
       "name": "hoist",
@@ -240,7 +243,7 @@
       "unit": "m",
       "lo": 0.15,
       "hi": 1.2,
-      "id": "e590cd85"
+      "id": "eda6fc7d"
     },
     {
       "name": "slew_error",
@@ -250,7 +253,7 @@
       "unit": "\u00b0",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "05d2f0c2"
+      "id": "83589455"
     },
     {
       "name": "rope_pull",
@@ -260,7 +263,7 @@
       "unit": "N",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "99049c29"
+      "id": "c30954ac"
     }
   ],
   "rules": [],

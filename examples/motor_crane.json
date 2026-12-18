@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "758e73e2"
+      "id": "b1400abd"
     },
     {
       "name": "Arm",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 2.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "9bfff059"
+      "id": "1b079a22"
     },
     {
       "name": "Load",
@@ -111,6 +113,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -135,15 +138,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "6090bfca"
+      "id": "ff573038"
     }
   ],
   "attachments": [
     {
       "name": "Slew motor",
       "kind": "pin",
-      "body_a": "758e73e2",
-      "body_b": "9bfff059",
+      "body_a": "b1400abd",
+      "body_b": "1b079a22",
       "point_a": [
         0,
         0,
@@ -177,13 +180,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "aac53bd8"
+      "id": "0fd3931e"
     },
     {
       "name": "Hoist rope",
       "kind": "rope",
-      "body_a": "9bfff059",
-      "body_b": "6090bfca",
+      "body_a": "1b079a22",
+      "body_b": "ff573038",
       "point_a": [
         0.45,
         0,
@@ -217,7 +220,7 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "33ea7b2c"
+      "id": "f4c0ca30"
     }
   ],
   "loads": [],

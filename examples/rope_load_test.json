@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": true,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "dd89f5f9"
+      "id": "2c970f1c"
     },
     {
       "name": "Weight",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 5.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,15 +92,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "2cc305c3"
+      "id": "dd0c07fe"
     }
   ],
   "attachments": [
     {
       "name": "Test rope",
       "kind": "rope",
-      "body_a": "dd89f5f9",
-      "body_b": "2cc305c3",
+      "body_a": "2c970f1c",
+      "body_b": "dd0c07fe",
       "point_a": [
         0,
         0,
@@ -132,14 +134,14 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "883dd600"
+      "id": "9c21812a"
     }
   ],
   "loads": [
     {
       "name": "Pull",
       "kind": "force",
-      "body": "2cc305c3",
+      "body": "dd0c07fe",
       "point": [
         0.0,
         0.0,
@@ -160,7 +162,7 @@
       "repeat": false,
       "table_scale": 1.0,
       "enabled": true,
-      "id": "40f97635"
+      "id": "60ae44a8"
     }
   ],
   "variables": [
@@ -172,7 +174,7 @@
       "unit": "N",
       "lo": 50.0,
       "hi": 400.0,
-      "id": "da61977a"
+      "id": "d9cff898"
     }
   ],
   "rules": [
@@ -182,12 +184,12 @@
       "actions": [
         {
           "kind": "break",
-          "target": "883dd600",
+          "target": "9c21812a",
           "value": "0"
         },
         {
           "kind": "off",
-          "target": "40f97635",
+          "target": "60ae44a8",
           "value": "0"
         },
         {
@@ -198,7 +200,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "df9cac60"
+      "id": "b813d19b"
     }
   ],
   "settings": {

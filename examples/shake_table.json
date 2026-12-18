@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 40.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "d4eb6116"
+      "id": "34a9564d"
     },
     {
       "name": "Tower",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 3.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "902d956d"
+      "id": "d823c2c9"
     },
     {
       "name": "Post",
@@ -111,6 +113,7 @@
         0.0
       ],
       "mass": 2.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -135,7 +138,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "4a7fb247"
+      "id": "59a19a5d"
     },
     {
       "name": "Lamp",
@@ -156,6 +159,7 @@
         0.0
       ],
       "mass": 0.5,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -180,15 +184,15 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "612ece51"
+      "id": "b8b3064b"
     }
   ],
   "attachments": [
     {
       "name": "Post base",
       "kind": "weld",
-      "body_a": "d4eb6116",
-      "body_b": "4a7fb247",
+      "body_a": "34a9564d",
+      "body_b": "59a19a5d",
       "point_a": [
         0.4,
         0,
@@ -222,13 +226,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "30849fcc"
+      "id": "5dda59b8"
     },
     {
       "name": "Cord",
       "kind": "rope",
-      "body_a": "4a7fb247",
-      "body_b": "612ece51",
+      "body_a": "59a19a5d",
+      "body_b": "b8b3064b",
       "point_a": [
         0,
         0,
@@ -262,7 +266,7 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "f0bd6e17"
+      "id": "d0e3ce78"
     }
   ],
   "loads": [],
@@ -275,7 +279,7 @@
       "unit": "m",
       "lo": 0.0,
       "hi": 0.08,
-      "id": "7a03a873"
+      "id": "e4e36213"
     },
     {
       "name": "freq",
@@ -285,7 +289,7 @@
       "unit": "Hz",
       "lo": 0.2,
       "hi": 5.0,
-      "id": "770a52ca"
+      "id": "c6a2f4dd"
     },
     {
       "name": "table_accel",
@@ -295,7 +299,7 @@
       "unit": "m/s\u00b2",
       "lo": 0.0,
       "hi": 10.0,
-      "id": "ace2edf5"
+      "id": "6be52ec1"
     }
   ],
   "rules": [
@@ -311,7 +315,7 @@
       ],
       "repeat": false,
       "enabled": true,
-      "id": "1dcb89a0"
+      "id": "16040dce"
     }
   ],
   "settings": {

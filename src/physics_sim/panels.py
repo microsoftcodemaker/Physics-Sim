@@ -301,20 +301,33 @@ class PropertyEditor(QWidget):
 
         self._refreshers.append(refresh)
 
-    def _number(self, obj, attr, label, structural=False, check=None, **kw):
-        """A number, or (after pressing ƒ) a formula worked out every step."""
+    def _number(self, obj, attr, label, structural=False, check=None, formula_attr=None,
+                **kw):
+        """A number, or (after pressing ƒ) a formula worked out every step.
+
+        The field holds either, unless ``formula_attr`` is given: then the number stays in
+        ``attr`` and the formula goes in ``formula_attr`` ("" for none), and ``attr`` is
+        set to the formula's value at the start whenever the formula changes."""
+
+        def formula_now() -> str:
+            if formula_attr is not None:
+                return getattr(obj, formula_attr)
+            value = getattr(obj, attr)
+            return value if is_formula(value) else ""
+
         row = QWidget()
         lay = QHBoxLayout(row)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(4)
-        value = getattr(obj, attr)
-        fixed = fixed_value(value)
+        text = formula_now()
+        fixed = float(getattr(obj, attr)) if formula_attr is not None else fixed_value(
+            getattr(obj, attr))
         spin = _spin(fixed if fixed is not None else 0.0, **kw)
-        edit = formula_edit(value if is_formula(value) else "")
+        edit = formula_edit(text)
         toggle = QToolButton()
         toggle.setText("ƒ")
         toggle.setCheckable(True)
-        toggle.setChecked(is_formula(value))
+        toggle.setChecked(bool(text))
         toggle.setToolTip("Follow a formula instead of a fixed number")
         lay.addWidget(spin, 1)
         lay.addWidget(edit, 1)
@@ -324,16 +337,18 @@ class PropertyEditor(QWidget):
         message.setMinimumWidth(10)
         message.setStyleSheet(ERROR_STYLE)
 
-        def validate():
+        def validate() -> float | None:
+            """The formula's value at the start (None: no formula, or it has a fault)."""
             message.hide()
-            text = getattr(obj, attr)
-            if not is_formula(text):
-                return
+            text = formula_now()
+            if not text:
+                return None
             try:
-                ScenePreview(self.scene).value(text, label)
+                return ScenePreview(self.scene).value(text, label)
             except (FormulaError, SceneError) as exc:
                 message.setText(str(exc))
                 message.show()
+                return None
 
         def show():
             formula = toggle.isChecked()
@@ -341,17 +356,28 @@ class PropertyEditor(QWidget):
             edit.setVisible(formula)
             validate()
 
-        def commit_number(v):
+        def set_number(v: float):
             setattr(obj, attr, float(v))
+            if formula_attr is not None:
+                setattr(obj, formula_attr, "")
+
+        def commit_number(v):
+            set_number(v)
             self._emit(structural)
 
         def commit_formula():
             text = edit.text().strip()
-            if not text or text == getattr(obj, attr):
+            if not text or text == formula_now():
                 return
-            setattr(obj, attr, float(text) if fixed_value(text) is not None and
-                    not is_formula(text) else text)
-            validate()
+            if not is_formula(text):
+                set_number(float(text))
+            elif formula_attr is not None:
+                setattr(obj, formula_attr, text)
+            else:
+                setattr(obj, attr, text)
+            start = validate()
+            if formula_attr is not None and start is not None and start > 0:
+                setattr(obj, attr, start)  # what the editor shows meanwhile (inertia ...)
             self._emit(structural)
             if check:
                 check()
@@ -362,7 +388,7 @@ class PropertyEditor(QWidget):
                 edit.setFocus()
                 edit.selectAll()
             else:
-                setattr(obj, attr, float(spin.value()))
+                set_number(spin.value())
                 self._emit(structural)
             show()
             if check:
@@ -376,10 +402,9 @@ class PropertyEditor(QWidget):
         show()
 
         def refresh():
-            v = getattr(obj, attr)
-            if not is_formula(v):
+            if not formula_now():
                 spin.blockSignals(True)
-                spin.setValue(float(v))
+                spin.setValue(float(getattr(obj, attr)))
                 spin.blockSignals(False)
 
         self._refreshers.append(refresh)
@@ -520,7 +545,8 @@ class PropertyEditor(QWidget):
             self._size_index(b, 0, "Radius")
         self._vec(b, "position", "Position (m)", decimals=3)
         self._vec(b, "rotation", "Rotation (°)", lo=-360, hi=360, decimals=1, step=5)
-        self._float(b, "mass", "Mass", lo=1e-6, step=0.1, suffix="kg")
+        self._number(b, "mass", "Mass", formula_attr="mass_formula", lo=1e-6, step=0.1,
+                     suffix="kg")
         self._bool(b, "fixed", "Fixed in place")
         if not b.fixed:
             self._path(b)

@@ -21,6 +21,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -45,7 +46,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "cac99381"
+      "id": "d972b22f"
     },
     {
       "name": "Coupler",
@@ -66,6 +67,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -90,7 +92,7 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "ba35daf4"
+      "id": "7240db22"
     },
     {
       "name": "Rocker",
@@ -111,6 +113,7 @@
         0.0
       ],
       "mass": 1.0,
+      "mass_formula": "",
       "fixed": false,
       "friction": 0.8,
       "restitution": 0.0,
@@ -135,14 +138,14 @@
       "mesh_faces": [],
       "mesh_pieces": [],
       "mesh_source": "",
-      "id": "ea4aea80"
+      "id": "f7ef710d"
     }
   ],
   "attachments": [
     {
       "name": "Drive",
       "kind": "pin",
-      "body_a": "cac99381",
+      "body_a": "d972b22f",
       "body_b": null,
       "point_a": [
         -0.15000000000000002,
@@ -177,13 +180,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "f989abef"
+      "id": "3b05815a"
     },
     {
       "name": "Joint A",
       "kind": "pin",
-      "body_a": "cac99381",
-      "body_b": "ba35daf4",
+      "body_a": "d972b22f",
+      "body_b": "7240db22",
       "point_a": [
         0.15000000000000002,
         0,
@@ -217,13 +220,13 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "df2b2e52"
+      "id": "e46f9009"
     },
     {
       "name": "Joint B",
       "kind": "pin",
-      "body_a": "ea4aea80",
-      "body_b": "ba35daf4",
+      "body_a": "f7ef710d",
+      "body_b": "7240db22",
       "point_a": [
         0.39999999999999997,
         0,
@@ -257,12 +260,12 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "08136d94"
+      "id": "fe0268da"
     },
     {
       "name": "Rocker pivot",
       "kind": "pin",
-      "body_a": "ea4aea80",
+      "body_a": "f7ef710d",
       "body_b": null,
       "point_a": [
         -0.39999999999999997,
@@ -297,7 +300,7 @@
       "joint_stiffness": 0.0,
       "joint_rest": 0.0,
       "joint_damping": 0.0,
-      "id": "780f2a2c"
+      "id": "2f841287"
     }
   ],
   "loads": [],

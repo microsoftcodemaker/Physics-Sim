@@ -9,6 +9,7 @@ import pyvista as pv
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from pyvistaqt import QtInteractor
+from vtkmodules.vtkCommonCore import vtkCommand
 from vtkmodules.vtkInteractionStyle import vtkInteractorStyleTrackballCamera
 from vtkmodules.vtkRenderingCore import (
     vtkBillboardTextActor3D,
@@ -409,6 +410,7 @@ class Viewport(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         self.plotter = QtInteractor(self)
         layout.addWidget(self.plotter.interactor)
+        self._auto_render = self.plotter.render_timer.isActive()
 
         self.scene = Scene()
         self.sim: Simulation | None = None
@@ -510,6 +512,7 @@ class Viewport(QWidget):
         for axis, color in AXIS_COLORS.items():
             getattr(rep, f"Set{axis}AxisColor")(color)
         self._axes_widget, self._axes_rep = widget, rep
+        self._take_axes_orienting(widget)
         self._axes_hover: str | None = None  # "+X", "-Z", ... under the mouse
         self._axes_start: dict | None = None  # camera when an axis handle was pressed
         self._cam_anim: dict | None = None
@@ -521,6 +524,44 @@ class Viewport(QWidget):
         iren.AddObserver("MouseMoveEvent", self._axes_mouse_move, 1.0)
         iren.AddObserver("LeftButtonPressEvent", self._axes_mouse_press, 1.0)
         widget.AddObserver("EndInteractionEvent", self._axes_snapped)
+
+    def _take_axes_orienting(self, widget) -> None:
+        """Turn the corner axes only when the view has turned, not before every frame.
+
+        The widget re-orients itself before each render it draws, which marks its
+        geometry changed and makes VTK rebuild it: about 3 ms a frame while running,
+        with the camera still. Its observer is taken off here and run from
+        _on_render_start when the camera or the window has changed. Should a VTK
+        version not expose it, the widget keeps its own observer (just slower)."""
+        self._axes_orient = None
+        self._axes_view: tuple | None = None
+        ren = widget.GetDefaultRenderer()
+        if ren is None:
+            return
+        tags = [tag for tag in range(64)
+                if ren.GetCommand(tag) is not None]
+        if len(tags) != 1:  # not the one observer expected: leave the widget be
+            return
+        command = ren.GetCommand(tags[0])
+        try:
+            command.Execute(ren, vtkCommand.StartEvent, bytearray(8))
+        except (TypeError, ValueError):
+            return
+        ren.RemoveObserver(tags[0])
+        self._axes_orient = (command, ren)
+
+    def _orient_axes(self) -> None:
+        """Before a frame: turn the corner axes if the camera or the window changed."""
+        if self._axes_orient is None:
+            return
+        cam = self.plotter.renderer.GetActiveCamera()
+        view = (cam.GetPosition(), cam.GetFocalPoint(), cam.GetViewUp(),
+                self.plotter.ren_win.GetSize())
+        if view == self._axes_view:
+            return
+        self._axes_view = view
+        command, ren = self._axes_orient
+        command.Execute(ren, vtkCommand.StartEvent, bytearray(8))
 
     def _axes_handle_at(self, x: int, y: int) -> str | None:
         rep = self._axes_rep
@@ -610,6 +651,7 @@ class Viewport(QWidget):
         """
         self.gizmo.place()
         self._place_anchor_dots()
+        self._orient_axes()
         if self._ground_actor is None:
             return
         below = self.plotter.camera.position[2] < 0
@@ -676,6 +718,15 @@ class Viewport(QWidget):
         self.status.emit(hint)
         self._update_targets()
         self._update_gizmo()
+
+    def set_running(self, running: bool) -> None:
+        """While running, every frame renders: pyvista's own refresh (5 times a second)
+        would only draw the same picture again, about one render in ten."""
+        timer = self.plotter.render_timer
+        if running:
+            timer.stop()
+        elif self._auto_render and not timer.isActive():
+            timer.start()
 
     def set_simulation(self, sim: Simulation | None) -> None:
         self.sim = sim
@@ -958,6 +1009,18 @@ class Viewport(QWidget):
     # ---- building actors
 
     def rebuild(self) -> None:
+        """Redraw the whole scene, rendering once at the end: each actor added would
+        otherwise render the whole view (dozens of renders per edit, and on Run)."""
+        p = self.plotter
+        was = p.suppress_rendering
+        p.suppress_rendering = True
+        try:
+            self._rebuild()
+        finally:
+            p.suppress_rendering = was
+        p.render()
+
+    def _rebuild(self) -> None:
         p = self.plotter
         for group in self._att_actors.values():
             for actor in group:  # some are drawn over the scene
@@ -1094,7 +1157,6 @@ class Viewport(QWidget):
         self._apply_selection_style()
         self._update_targets()
         self._update_gizmo()
-        p.render()
 
     def update_poses(self, render: bool = False) -> None:
         """Move every actor to the current edit-mode or simulated pose."""

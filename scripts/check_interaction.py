@@ -813,6 +813,62 @@ def joint_springs() -> None:
     win.reset_sim()
 
 
+def masses() -> None:
+    """ƒ on Mass in Properties: the mass follows a parameter, live, and shows in the
+    readout, the plots and the reading menu."""
+    from PySide6.QtWidgets import QLineEdit, QToolButton
+
+    from physics_sim.scene import Scene
+
+    s = Scene()
+    s.settings.ground = False
+    s.add_variable(name="m_load", value=3.0)
+    box = s.add_body("box", position=[0, 0, 1])
+    s.add_attachment("spring", body_a=None, point_a=[0, 0, 2], body_b=box.id,
+                     point_b=[0, 0, 0], stiffness=500.0, damping=120.0, rest_length=1.0)
+    win.dirty = False
+    win._load_scene(s, None)
+    win.select(box.id)
+    app.processEvents()
+    row = form_rows()["Mass"]
+    toggle = next(w for w in row.findChildren(QToolButton) if w.text() == "ƒ")
+    toggle.click()
+    app.processEvents()
+    edit = next(w for w in row.findChildren(QLineEdit) if w.property("formula"))
+    check(edit.isVisible(), "ƒ on Mass swaps the number for a formula")
+    edit.setText("m_load + 1")
+    edit.editingFinished.emit()
+    app.processEvents()
+    box = win.scene.bodies[0]
+    check(box.mass_formula == "m_load + 1" and box.mass == 4.0,
+          f"the formula is stored, with its start value: {box.mass_formula!r}, {box.mass}")
+    win.undo_action.trigger()
+    app.processEvents()
+    check(win.scene.bodies[0].mass_formula == "", "undo takes the formula off")
+    win.redo_action.trigger()
+    app.processEvents()
+    box = win.scene.bodies[0]
+    check(box.mass_formula == "m_load + 1", "redo puts it back")
+    win.select(box.id)
+    win.toggle_run()
+    for _ in range(90):
+        win._advance()
+    check(abs(win.sim.mass(box.id) - 4.0) < 1e-9 and "mass  4 kg" in win.props.readout.text(),
+          "while running the readout shows the mass")
+    spin, _ = win.variables._param_widgets["m_load"]
+    spin.setValue(7.0)
+    for _ in range(120):
+        win._advance()
+    win.toggle_run()
+    sag = 1 - win.sim.body_pose(box.id)[0][2]
+    check(abs(win.sim.mass(box.id) - 8.0) < 1e-9 and abs(sag - 8 * 9.81 / 500) < 0.01,
+          f"moving the slider makes it heavier: it sags {sag * 1000:.0f} mm (157 expected)")
+    names = [win.plots.list.item(i).text() for i in range(win.plots.list.count())]
+    check("Box1 mass [kg]" in names, "its mass can be plotted")
+    shot("mass_formula")
+    win.reset_sim()
+
+
 def materials() -> None:
     """Bounce set in Properties makes a dropped ball bounce; pairs are added in settings."""
     from PySide6.QtWidgets import QDoubleSpinBox, QPushButton
@@ -955,6 +1011,7 @@ def main() -> int:
             limits()
             couplings()
             joint_springs()
+            masses()
             materials()
             groups()
             meshes()
